@@ -316,12 +316,13 @@
           <section class="panel">
             <h2>可以轉什麼</h2>
             <ul>
-              <li><b>PDF</b> 逐頁預覽與檢查 → JPG / PNG / WebP（每一頁一張圖，一起打包 ZIP）</li>
-              <li><b>圖片</b> PNG、JPG、WebP、GIF、BMP、SVG → PNG / JPG / WebP / PDF</li>
-              <li><b>文字與資料</b> TXT、MD、HTML、JSON、CSV、TSV、XML → 彼此互轉</li>
+              <li><b>Word</b> DOCX 文件 → PDF / TXT / MD / HTML，也可以修正後重新輸出 DOCX</li>
+              <li><b>PDF</b> → <b>JPG 照片（每頁一張，把被 PDF 包住的照片抓出來，另外使用與修改）</b>、PNG / WebP 照片、Word 可編輯文字、Word 整頁照片、TXT / MD / HTML</li>
+              <li><b>圖片</b> PNG、JPG、WebP、GIF、BMP、SVG → PNG / JPG / WebP / PDF / Word</li>
+              <li><b>文字與資料</b> TXT、MD、HTML、JSON、CSV、TSV、XML → 彼此互轉，也可以轉 Word / PDF</li>
               <li><b>影片</b> MP4、MOV、WebM 等 → 擷取影格圖片（JPG / PNG / WebP）、擷取音訊 WAV、轉 WebM 影片</li>
               <li><b>音訊</b> MP3、WAV、OGG、M4A 等 → WAV</li>
-              <li><b>其他檔案</b> Office、壓縮檔等無法在瀏覽器轉換的，會保留原檔一起打包，並在檢查時告訴你</li>
+              <li><b>其他檔案</b> Excel、PowerPoint、壓縮檔等無法在瀏覽器轉換的，會保留原檔一起打包，並在檢查時告訴你</li>
             </ul>
           </section>
         </div>
@@ -451,7 +452,7 @@ const equivExt = e => EXT_EQUIV[e] || e;
 
 let items = [], nextId = 1, reportEnabled = true, packing = false;
 
-const KIND_LABEL = {image:"圖片", text:"文字 / 資料", audio:"音訊", pdf:"PDF", office:"Office 文件",
+const KIND_LABEL = {image:"圖片", text:"文字 / 資料", audio:"音訊", pdf:"PDF", word:"Word 文件", office:"Office 文件",
   archive:"壓縮檔", video:"影片", binary:"其他檔案"};
 const TEXT_SUB = {txt:"txt",text:"txt",log:"txt",md:"md",markdown:"md",html:"html",htm:"html",
   json:"json",csv:"csv",tsv:"tsv",xml:"xml",svg:"svg",
@@ -489,6 +490,8 @@ function sniffMagic(b){
     return {ext:"mp4",label:"MP4 影片",kind:"video"};
   }
   if(eq(0,[0x1A,0x45,0xDF,0xA3])) return {ext:"webm",label:"WebM / MKV 影片",kind:"video"};
+  if(eq(0,[0xD0,0xCF,0x11,0xE0,0xA1,0xB1,0x1A,0xE1]))
+    return {ext:"doc",label:"舊版 Office 文件（.doc / .xls / .ppt）",kind:"office"};
   if(s(0,2)==="MZ") return {ext:"exe",label:"Windows 執行檔",kind:"binary"};
   if(eq(0,[0x7F,0x45,0x4C,0x46])) return {ext:"elf",label:"Linux 執行檔",kind:"binary"};
   return null;
@@ -558,7 +561,21 @@ async function analyze(item){
 
   // 判斷種類
   const subByExt = TEXT_SUB[item.ext];
-  if(magic && magic.ext === "zip" && ZIP_OFFICE[item.ext]){
+  if(magic && magic.ext === "zip" && file.size <= 100*1024*1024){
+    /* DOCX 是 ZIP 包裝：看裡面有沒有 word/document.xml，
+       就算副檔名被改掉也能認出是 Word 文件 */
+    try{
+      item.zipEntries = await readZipEntries(file);
+      if(item.zipEntries.has("word/document.xml")){
+        item.kind = "word"; item.detectedExt = "docx";
+        item.detectedLabel = item.ext === "docm" ? "Word 文件（含巨集 .docm）"
+          : item.ext === "dotx" ? "Word 範本（.dotx）" : "Word 文件（.docx）";
+      }
+    }catch(e){ item.zipEntries = null; }
+  }
+  if(item.kind === "word"){
+    /* 已由內容認出是 Word，見上 */
+  }else if(magic && magic.ext === "zip" && ZIP_OFFICE[item.ext]){
     item.kind = "office"; item.detectedExt = item.ext; item.detectedLabel = ZIP_OFFICE[item.ext];
   }else if(magic){
     item.kind = magic.kind; item.detectedExt = magic.ext; item.detectedLabel = magic.label;
@@ -574,7 +591,12 @@ async function analyze(item){
   }
 
   // 副檔名與實際內容不符
-  if(magic && item.ext && equivExt(item.ext) !== equivExt(magic.ext) && !(magic.ext==="zip" && ZIP_OFFICE[item.ext])){
+  if(item.kind === "word" && item.ext && !WORD_EXTS.includes(item.ext)){
+    issues.push({id:"ext-mismatch",sev:"warn",
+      title:"副檔名和實際內容不一樣",
+      detail:"檔名是 ." + item.ext + "，但內容其實是 Word 文件（.docx）。用錯副檔名開啟可能會失敗。",
+      fixLabel:"改用正確副檔名 .docx"});
+  }else if(magic && item.ext && equivExt(item.ext) !== equivExt(magic.ext) && !(magic.ext==="zip" && ZIP_OFFICE[item.ext]) && item.kind !== "word"){
     issues.push({id:"ext-mismatch",sev:"warn",
       title:"副檔名和實際內容不一樣",
       detail:"檔名是 ." + item.ext + "，但內容其實是 " + magic.label + "（." + magic.ext + "）。用錯副檔名開啟可能會失敗。",
@@ -606,6 +628,8 @@ async function analyze(item){
     await analyzeAudio(item, issues);
   else if(item.kind === "pdf")
     await analyzePDF(item, issues);
+  else if(item.kind === "word")
+    await analyzeWord(item, issues);
   else if(item.kind === "video")
     await analyzeVideo(item, issues);
   else if(item.kind === "binary" && file.size <= 20*1024*1024){
@@ -621,12 +645,19 @@ async function analyze(item){
       issues.push({id:"unsupported",sev:"info",title:"這個格式無法在瀏覽器裡轉換",
         detail:"會保留原檔一起打包，不會遺失。",fixLabel:null});
     }
+  }else if(item.kind === "office" && item.detectedExt === "doc"){
+    issues.push({id:"unsupported",sev:"warn",
+      title:"這是舊版 Office 格式（.doc / .xls / .ppt），無法直接轉換",
+      detail:"請先用 Word 開啟後「另存新檔」成 .docx，再丟進來，就能轉 PDF / 文字。原檔會保留一起打包，不會遺失。",
+      fixLabel:null});
   }else{
     issues.push({id:"unsupported",sev:"info",
       title:"「" + item.detectedLabel + "」無法在瀏覽器裡轉換",
       detail:"會保留原檔一起打包，不會遺失。",fixLabel:null});
   }
 
+  // PDF 預設用 2 倍解析度抓照片，尺寸接近內嵌原圖，方便另外使用與修改
+  if(item.kind === "pdf" && !item.broken) item.maxDim = 9999;
   // 預設目標格式
   item.target = defaultTarget(item);
 }
@@ -639,6 +670,7 @@ function defaultTarget(item){
   if(item.kind === "audio") return "wav";
   if(item.kind === "video") return item.broken ? "keep" : "frames-jpg";
   if(item.kind === "pdf") return item.broken ? "keep" : "jpg";
+  if(item.kind === "word") return item.broken ? "keep" : "pdf";
   if(item.kind === "text"){
     const m = {csv:"json", tsv:"json", json:"csv", html:"md", md:"html", txt:"html", xml:"json", code:"keep"};
     return m[item.subtype] || "keep";
@@ -717,7 +749,7 @@ async function analyzePDF(item, issues){
         fixLabel:"轉圖時把最長邊縮到 2560px", defaultFix:false});
     if(totalText === 0)
       issues.push({id:"pdf-no-text",sev:"warn",title:"PDF 裡沒有可選取的文字層",
-        detail:"每一頁都像是圖片／照片，無法複製文字或搜尋內容。轉成 JPG / PNG / WebP 完全沒問題；若需要文字，需要另外做 OCR（本工具不做 OCR，也不會上傳檔案）。",
+        detail:"每一頁都像是圖片／照片被包進 PDF，無法複製文字或搜尋內容。預設已選好「JPG 照片（每頁一張）」，把照片抓出來就能在別的地方直接使用與修改；也可以選 Word 整頁照片。若需要可編輯文字，需要另外做 OCR（本工具不做 OCR，也不會上傳檔案）。",
         fixLabel:null});
     const areas = pages.map(pg=>pg.w*pg.h);
     const sizeKeys = new Set(pages.map(pg=>[Math.min(pg.w,pg.h),Math.max(pg.w,pg.h)].join("x")));
@@ -1218,7 +1250,12 @@ function targetOptions(item){
   if(item.broken || item.file.size === 0) return [keep];
   if(item.kind === "image")
     return [{value:"png",label:"PNG 圖片"},{value:"jpg",label:"JPG 圖片"},
-            {value:"webp",label:"WebP 圖片"},{value:"pdf",label:"PDF 文件"},keep];
+            {value:"webp",label:"WebP 圖片"},{value:"pdf",label:"PDF 文件"},
+            {value:"docx",label:"Word 文件（.docx）"},keep];
+  if(item.kind === "word" && item.word)
+    return [{value:"pdf",label:"PDF 文件"},{value:"docx",label:"Word 文件（.docx，套用修正後重新輸出）"},
+            {value:"txt",label:"TXT 純文字"},{value:"md",label:"MD Markdown"},
+            {value:"html",label:"HTML 網頁"},keep];
   if(item.kind === "audio")
     return [{value:"wav",label:"WAV 音訊"},keep];
   if(item.kind === "video" && item.video){
@@ -1233,8 +1270,14 @@ function targetOptions(item){
     return opts;
   }
   if(item.kind === "pdf" && item.pdf)
-    return [{value:"jpg",label:"JPG 圖片（每頁一張）"},{value:"png",label:"PNG 圖片（每頁一張）"},
-            {value:"webp",label:"WebP 圖片（每頁一張）"},keep];
+    return [{value:"jpg",label:"JPG 照片（每頁一張，抓出照片另外使用）"},
+            {value:"png",label:"PNG 照片（每頁一張）"},
+            {value:"webp",label:"WebP 照片（每頁一張）"},
+            {value:"docx",label:"Word 文件（.docx，可編輯文字）"},
+            {value:"docx-img",label:"Word 文件（.docx，整頁照片，版面不變）"},
+            {value:"txt",label:"TXT 純文字（擷取文字）"},
+            {value:"md",label:"MD Markdown（擷取文字）"},
+            {value:"html",label:"HTML 網頁（擷取文字）"},keep];
   if(item.kind === "text"){
     const all = {txt:"TXT 純文字",md:"MD Markdown",html:"HTML 網頁",json:"JSON",
                  csv:"CSV 表格",tsv:"TSV 表格",xml:"XML"};
@@ -1247,11 +1290,14 @@ function targetOptions(item){
       xml:["xml","json","txt","html"], svg:["txt"]
     };
     const list = (bySub[item.subtype] || ["txt"]).map(v=>({value:v,label:all[v]}));
-    return [...list, keep];
+    return [...list,
+      {value:"docx",label:"Word 文件（.docx）"},
+      {value:"pdf",label:"PDF 文件"}, keep];
   }
   return [keep];
 }
-const TARGET_LABEL = {keep:"保留原檔",png:"PNG",jpg:"JPG",webp:"WebP",pdf:"PDF",wav:"WAV",
+const TARGET_LABEL = {keep:"保留原檔",png:"PNG",jpg:"JPG 照片",webp:"WebP",pdf:"PDF",
+  docx:"Word（.docx）","docx-img":"Word 整頁照片（.docx）",wav:"WAV",
   txt:"TXT",md:"Markdown",html:"HTML",json:"JSON",csv:"CSV",tsv:"TSV",xml:"XML",
   "frames-jpg":"影格 JPG","frames-png":"影格 PNG","frames-webp":"影格 WebP",webm:"WebM 影片"};
 
@@ -1283,16 +1329,19 @@ function outputName(item){
     return vbase + "." + item.target;
   }
   if(item.kind === "pdf" && item.target !== "keep" && item.pdf){
-    const pad = String(item.pdf.pages).length;
-    const first = item.pdfPages === "first";
-    return pdfOutputBase(item) + "_p" + String(1).padStart(Math.max(2,pad),"0") + "." + item.target +
-      (first || item.pdf.pages === 1 ? "" : " … 共 " + item.pdf.pages + " 張");
+    if(["jpg","png","webp"].includes(item.target)){
+      const pad = String(item.pdf.pages).length;
+      const first = item.pdfPages === "first";
+      return pdfOutputBase(item) + "_p" + String(1).padStart(Math.max(2,pad),"0") + "." + item.target +
+        (first || item.pdf.pages === 1 ? "" : " … 共 " + item.pdf.pages + " 張");
+    }
+    return pdfOutputBase(item) + "." + (item.target === "docx-img" ? "docx" : item.target);
   }
   let base = baseOf(item.file.name);
   const badName = (item.baseIssues||[]).find(i=>i.id==="bad-name");
   if(badName && fixEnabled(item,badName)) base = sanitizeBase(item.file.name);
   let ext;
-  if(item.target !== "keep") ext = item.target;
+  if(item.target !== "keep") ext = item.target === "docx-img" ? "docx" : item.target;
   else{
     const mismatch = (item.baseIssues||[]).find(i=>i.id==="ext-mismatch"||i.id==="no-ext");
     ext = (mismatch && fixEnabled(item,mismatch) && item.detectedExt) ? item.detectedExt
@@ -1463,6 +1512,14 @@ function previewHTML(item){
     body = "長度 " + fmtDur(item.audio.duration) + "・" + item.audio.sampleRate + " Hz・" +
       item.audio.channels + " 聲道・峰值 " + Math.round(item.audio.peak*100) + "%" +
       '<div style="margin-top:6px" aria-hidden="true">' + bars + "</div>";
+  }else if(item.kind === "word" && item.word){
+    const w = item.word;
+    title = "Word 內容（" + w.paragraphs + " 段・約 " + w.chars + " 字" +
+      (w.tables ? "・" + w.tables + " 個表格" : "") +
+      (w.imageCount ? "・" + w.imageCount + " 張圖片" : "") + "）";
+    body = (w.title ? "標題：" + esc(w.title) + (w.author ? "・作者：" + esc(w.author) : "") + "<br>" : "") +
+      "<pre>" + esc((item.docText || "").slice(0,600)) +
+      ((item.docText || "").length > 600 ? "…" : "") + "</pre>";
   }else if(item.kind === "text" && item.rawText != null){
     const t = item.rawText.replace(/^\uFEFF/,"");
     if((item.subtype==="csv"||item.subtype==="tsv") && item.csv && item.csv.rows.length){
@@ -1485,7 +1542,7 @@ function previewHTML(item){
   }else if(item.file.size){
     title = "檔案資訊";
     body = "偵測格式：" + esc(item.detectedLabel || "未知") +
-      (item.kind !== "text" && item.kind !== "image" ? "。此格式無法在瀏覽器轉換，將保留原檔打包。" : "");
+      (["text","image","word","pdf"].includes(item.kind) ? "" : "。此格式無法在瀏覽器轉換，將保留原檔打包。");
   }else{
     body = "沒有內容。";
   }
@@ -1546,10 +1603,13 @@ function cardHTML(item){
   const issues = item.analyzing ? [] : getIssues(item);
   const isImgConvert = item.kind === "image" && item.target !== "keep";
   const isPdfConvert = item.kind === "pdf" && item.target !== "keep";
+  const isPdfPhoto = item.kind === "pdf" &&
+    ["jpg","png","webp","docx-img"].includes(item.target);
+  const isDocPdf = item.target === "pdf" && (item.kind === "word" || item.kind === "text");
   const isFramesConvert = item.kind === "video" && item.target.startsWith("frames-");
   const isWebmConvert = item.kind === "video" && item.target === "webm";
-  const showQuality = ((isImgConvert || isPdfConvert) && (item.target === "jpg" || item.target === "webp"))
-    || (isFramesConvert && item.target !== "frames-png") || isWebmConvert;
+  const showQuality = ((isImgConvert || isPdfPhoto) && item.target !== "png" && item.target !== "docx")
+    || (isFramesConvert && item.target !== "frames-png") || isWebmConvert || isDocPdf;
   const thumb = item.thumbUrl
     ? '<img src="' + item.thumbUrl + '" alt="">'
     : esc((item.detectedExt || item.ext || "?").toUpperCase().slice(0,5));
@@ -1576,10 +1636,10 @@ function cardHTML(item){
           [["perSecond","每秒一張"],["count5","指定 5 張"],["count10","指定 10 張"],["count20","指定 20 張"],["first","只擷取第一格"]]
             .map(([v,l])=>'<option value="' + v + '"' + ((item.frameMode||"perSecond")===v?" selected":"") + ">" + l + "</option>").join("") +
           "</select></div>" : "") +
-      ((isImgConvert || isPdfConvert || isFramesConvert || isWebmConvert)
+      (((isImgConvert && item.target !== "docx") || isPdfPhoto || isFramesConvert || isWebmConvert)
         ? '<div class="field"><label for="dim-' + item.id + '">尺寸</label><select id="dim-' + item.id + '" data-action="maxdim">' +
-          (isPdfConvert
-            ? [[0,"原頁面尺寸"],[9999,"2 倍解析度（文件較清晰）"],[2560,"縮小：最長邊 2560px"],[1920,"縮小：最長邊 1920px"],[1280,"縮小：最長邊 1280px"],[800,"縮小：最長邊 800px"]]
+          (isPdfPhoto
+            ? [[0,item.target === "docx-img" ? "清晰（最長邊 1920px）" : "原頁面尺寸"],[9999,"2 倍解析度（照片較清晰）"],[2560,"縮小：最長邊 2560px"],[1920,"縮小：最長邊 1920px"],[1280,"縮小：最長邊 1280px"],[800,"縮小：最長邊 800px"]]
             : isWebmConvert
             ? [[0,"原尺寸"],[1280,"縮小：最長邊 1280px"],[854,"縮小：最長邊 854px"],[640,"縮小：最長邊 640px"]]
             : [[0,"原尺寸"],[1920,"最長邊 1920px"],[1280,"最長邊 1280px"],[800,"最長邊 800px"]])
@@ -2331,11 +2391,1569 @@ async function pdfToImages(item){
     }
     if(!outputs.length) throw new Error("所有頁面都轉換失敗");
     return {outputs, blob:outputs[0].blob, name:outputs[0].name,
-      note:"PDF 共 " + total + " 頁，已轉出 " + outputs.length + " 張 " +
-        (TARGET_LABEL[item.target]||item.target) + (failures ? "，" + failures + " 頁失敗" : "")};
+      note:"PDF 共 " + total + " 頁，已把照片抓出來轉成 " + outputs.length + " 張 " +
+        (TARGET_LABEL[item.target]||item.target) + " 檔，可在別的地方直接使用與修改" +
+        (failures ? "，" + failures + " 頁失敗" : "")};
   }finally{
     try{ await doc.destroy(); }catch(e){}
   }
+}
+
+
+/* ============ Word（DOCX）與 PDF 互轉 ============
+   DOCX 本質是 ZIP + XML：用瀏覽器原生 DecompressionStream 解開、
+   DOMParser 讀 word/document.xml；產生 DOCX 時反過來組 XML 再用
+   既有的 makeZip 打包。PDF 轉 Word 用 pdf.js 的文字層重組段落，
+   或把每一頁渲染成照片嵌進 Word（版面不變）。Word 轉 PDF 則把
+   段落、表格、圖片排版到 A4 畫布再包成多頁 PDF，全程不上傳。 */
+const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const WORD_EXTS = ["docx","docm","dotx"];
+
+async function inflateRaw(bytes){
+  if(typeof DecompressionStream === "undefined")
+    throw new Error("這個瀏覽器不支援解壓縮 DOCX，請換較新的瀏覽器再試");
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+/* 讀 ZIP 中央目錄，回傳 Map<檔名, {method, data(壓縮後), size}> */
+async function readZipEntries(blob){
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let eocd = -1;
+  const minPos = Math.max(0, buf.length - 22 - 65536);
+  for(let i = buf.length - 22; i >= minPos; i--){
+    if(dv.getUint32(i, true) === 0x06054b50){ eocd = i; break; }
+  }
+  if(eocd < 0) throw new Error("找不到 ZIP 目錄，檔案可能已損壞");
+  const count = dv.getUint16(eocd + 10, true);
+  let pos = dv.getUint32(eocd + 16, true);
+  if(count > 5000) throw new Error("壓縮檔內檔案太多（" + count + " 個），無法安全處理");
+  const entries = new Map();
+  const dec = new TextDecoder("utf-8");
+  let totalSize = 0;
+  for(let n = 0; n < count; n++){
+    if(pos + 46 > buf.length || dv.getUint32(pos, true) !== 0x02014b50)
+      throw new Error("ZIP 目錄損壞");
+    const method = dv.getUint16(pos + 10, true);
+    const compSize = dv.getUint32(pos + 20, true);
+    const size = dv.getUint32(pos + 24, true);
+    const nameLen = dv.getUint16(pos + 28, true);
+    const extraLen = dv.getUint16(pos + 30, true);
+    const commentLen = dv.getUint16(pos + 32, true);
+    const localPos = dv.getUint32(pos + 42, true);
+    const name = dec.decode(buf.slice(pos + 46, pos + 46 + nameLen)).replace(/\\/g, "/");
+    totalSize += size;
+    if(totalSize > 300*1024*1024) throw new Error("解壓後內容太大（超過 300 MB），無法在瀏覽器處理");
+    if(localPos + 30 <= buf.length && dv.getUint32(localPos, true) === 0x04034b50){
+      const lNameLen = dv.getUint16(localPos + 26, true);
+      const lExtraLen = dv.getUint16(localPos + 28, true);
+      const dataStart = localPos + 30 + lNameLen + lExtraLen;
+      entries.set(name, {method, size, data: buf.slice(dataStart, dataStart + compSize)});
+    }
+    pos += 46 + nameLen + extraLen + commentLen;
+  }
+  return entries;
+}
+async function zipEntryBytes(entries, name){
+  const e = entries.get(name);
+  if(!e) return null;
+  if(e.method === 0) return e.data;
+  if(e.method === 8) return inflateRaw(e.data);
+  throw new Error("不支援的 ZIP 壓縮方式（method " + e.method + "）");
+}
+async function zipEntryText(entries, name){
+  const b = await zipEntryBytes(entries, name);
+  return b ? new TextDecoder("utf-8").decode(b) : null;
+}
+
+/* XML 小工具（忽略命名空間前綴，用 localName 比對） */
+function parseXMLDoc(text, what){
+  const doc = new DOMParser().parseFromString(text, "text/xml");
+  if(doc.querySelector("parsererror")) throw new Error((what || "XML") + " 格式有誤，無法解析");
+  return doc;
+}
+const xmlKids = (el, name) => el ? [...el.children].filter(c => c.localName === name) : [];
+const xmlKid = (el, name) => xmlKids(el, name)[0] || null;
+function xmlAttr(el, name){
+  if(!el) return null;
+  for(const a of el.attributes) if(a.localName === name) return a.value;
+  return null;
+}
+const xmlVal = el => xmlAttr(el, "val");
+function xmlDescendants(el, name){
+  const out = [];
+  if(!el) return out;
+  const walk = n => { for(const c of n.children){ if(c.localName === name) out.push(c); walk(c); } };
+  walk(el); return out;
+}
+function normalizeZipPath(baseDir, target){
+  if(!target) return "";
+  if(target.startsWith("/")) return target.slice(1);
+  const parts = (baseDir ? baseDir.split("/") : []).concat(target.split("/"));
+  const out = [];
+  for(const p of parts){
+    if(p === "..") out.pop();
+    else if(p && p !== ".") out.push(p);
+  }
+  return out.join("/");
+}
+
+async function parseDocx(blob, cachedEntries){
+  const entries = cachedEntries || await readZipEntries(blob);
+  const docXml = await zipEntryText(entries, "word/document.xml");
+  if(!docXml) throw new Error("這不是有效的 Word 文件（找不到 word/document.xml）");
+  const doc = parseXMLDoc(docXml, "Word 文件內容");
+
+  /* 關係：圖片、超連結、頁首頁尾等 */
+  const rels = new Map();
+  const relsXml = await zipEntryText(entries, "word/_rels/document.xml.rels");
+  if(relsXml){
+    const rdoc = parseXMLDoc(relsXml, "Word 關係檔");
+    xmlDescendants(rdoc.documentElement, "Relationship").forEach(r=>{
+      rels.set(r.getAttribute("Id"), {
+        type: r.getAttribute("Type") || "",
+        target: r.getAttribute("Target") || "",
+        external: r.getAttribute("TargetMode") === "External"
+      });
+    });
+  }
+  /* 樣式：styleId → 名稱 / basedOn，藉此判斷標題、引言等 */
+  const styles = new Map();
+  const stylesXml = await zipEntryText(entries, "word/styles.xml");
+  if(stylesXml){
+    const sdoc = parseXMLDoc(stylesXml, "Word 樣式檔");
+    xmlDescendants(sdoc.documentElement, "style").forEach(st=>{
+      const id = xmlAttr(st, "styleId");
+      if(id){
+        const stNumPr = xmlKid(xmlKid(st, "pPr"), "numPr");
+        styles.set(id, {
+          name: xmlVal(xmlKid(st, "name")) || id,
+          basedOn: xmlVal(xmlKid(st, "basedOn")) || "",
+          numId: stNumPr ? xmlVal(xmlKid(stNumPr, "numId")) : null,
+          ilvl: stNumPr ? (xmlVal(xmlKid(stNumPr, "ilvl")) || "0") : "0"
+        });
+      }
+    });
+  }
+  const styleNameOf = styleId => {
+    let id = styleId, seen = 0;
+    while(id && styles.has(id) && seen++ < 8){
+      const st = styles.get(id);
+      if(/^(heading|title|subtitle|quote|intense quote|list)/i.test(st.name) || !st.basedOn) return st.name;
+      id = st.basedOn;
+    }
+    return styleId || "";
+  };
+  /* 編號：numId → 清單格式（bullet / decimal …） */
+  const numFormats = new Map();
+  const numberingXml = await zipEntryText(entries, "word/numbering.xml");
+  if(numberingXml){
+    const ndoc = parseXMLDoc(numberingXml, "Word 編號檔");
+    const abstracts = new Map();
+    xmlDescendants(ndoc.documentElement, "abstractNum").forEach(an=>{
+      const aid = xmlAttr(an, "abstractNumId");
+      const lvls = {};
+      xmlKids(an, "lvl").forEach(lv=>{
+        lvls[xmlAttr(lv, "ilvl") || "0"] = xmlVal(xmlKid(lv, "numFmt")) || "";
+      });
+      if(aid != null) abstracts.set(aid, lvls);
+    });
+    xmlDescendants(ndoc.documentElement, "num").forEach(num=>{
+      const nid = xmlAttr(num, "numId");
+      const aid = xmlVal(xmlKid(num, "abstractNumId"));
+      if(nid != null && abstracts.has(aid)) numFormats.set(nid, abstracts.get(aid));
+    });
+  }
+  /* 文件屬性 */
+  let title = "", author = "";
+  const coreXml = await zipEntryText(entries, "docProps/core.xml");
+  if(coreXml){
+    try{
+      const cdoc = parseXMLDoc(coreXml, "文件屬性");
+      const find = n => { const el = xmlDescendants(cdoc.documentElement, n)[0];
+        return el ? el.textContent.trim() : ""; };
+      title = find("title"); author = find("creator");
+    }catch(e){ /* 屬性讀不到不阻擋轉換 */ }
+  }
+
+  const flags = {tracked:0, comments:0, externalLinks:0, missingImages:0,
+    headersFooters:0, charts:0, embeddings:0};
+  entries.forEach((v, name)=>{
+    if(/^word\/(header|footer)\d*\.xml$/.test(name)) flags.headersFooters++;
+    if(/^word\/charts\//.test(name)) flags.charts++;
+    if(/^word\/embeddings\//.test(name)) flags.embeddings++;
+    if(name === "word/comments.xml") flags.comments = 1;
+  });
+
+  const images = new Map(); /* key = zip 路徑 → {blob, ext} */
+  const imageBlob = async path => {
+    if(images.has(path)) return images.get(path);
+    const bytes = await zipEntryBytes(entries, path);
+    if(!bytes){ flags.missingImages++; return null; }
+    const ext = extOf(path) || "png";
+    const mime = {png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",gif:"image/gif",
+      bmp:"image/bmp",webp:"image/webp",svg:"image/svg+xml"}[ext] || "application/octet-stream";
+    const rec = {blob:new Blob([bytes], {type:mime}), ext: ext === "jpeg" ? "jpg" : ext, path};
+    images.set(path, rec);
+    return rec;
+  };
+
+  const parseRuns = async (parent, ctx) => {
+    const runs = [];
+    const walk = async (node, inherited) => {
+      for(const child of node.children){
+        const ln = child.localName;
+        if(ln === "r"){
+          const rPr = xmlKid(child, "rPr");
+          const onOff = name => {
+            const el = rPr && xmlKid(rPr, name);
+            if(!el) return false;
+            const v = xmlVal(el);
+            return v == null || !/^(0|false|off)$/i.test(v);
+          };
+          const szEl = rPr && xmlKid(rPr, "sz");
+          const colorEl = rPr && xmlKid(rPr, "color");
+          const base = {
+            b: onOff("b"), i: onOff("i"), u: !!(rPr && xmlKid(rPr, "u")),
+            strike: onOff("strike"),
+            size: szEl ? (parseFloat(xmlVal(szEl)) || 0) / 2 : 0,
+            color: colorEl && /^[0-9A-Fa-f]{6}$/.test(xmlVal(colorEl) || "")
+              ? "#" + xmlVal(colorEl) : "",
+            link: inherited.link || "", deleted: !!inherited.deleted,
+            inserted: !!inherited.inserted
+          };
+          for(const part of child.children){
+            const pln = part.localName;
+            if(pln === "t" || pln === "delText")
+              runs.push({...base, text: part.textContent});
+            else if(pln === "tab") runs.push({...base, text:"\t"});
+            else if(pln === "br"){
+              if(xmlAttr(part, "type") === "page") runs.push({...base, text:"", pageBreak:true});
+              else runs.push({...base, text:"\n"});
+            }
+            else if(pln === "drawing" || pln === "pict"){
+              const blip = xmlDescendants(part, "blip")[0];
+              const imagedata = xmlDescendants(part, "imagedata")[0];
+              const rid = blip ? xmlAttr(blip, "embed") : imagedata ? xmlAttr(imagedata, "id") : null;
+              const rel = rid && rels.get(rid);
+              if(rel && !rel.external){
+                const path = normalizeZipPath("word", rel.target);
+                const rec = await imageBlob(path);
+                const extent = xmlDescendants(part, "extent")[0];
+                const cx = extent ? parseFloat(extent.getAttribute("cx")) : 0;
+                const cy = extent ? parseFloat(extent.getAttribute("cy")) : 0;
+                if(rec) runs.push({...base, text:"", image:rec,
+                  widthPt: cx ? cx / 12700 : 0, heightPt: cy ? cy / 12700 : 0});
+              }else if(rel && rel.external) flags.externalLinks++;
+            }
+          }
+        }else if(ln === "hyperlink"){
+          const rid = xmlAttr(child, "id");
+          const rel = rid && rels.get(rid);
+          const href = rel ? rel.target : "";
+          if(rel && rel.external) flags.externalLinks++;
+          await walk(child, {...inherited, link: href});
+        }else if(ln === "ins"){
+          flags.tracked++;
+          await walk(child, {...inherited, inserted:true});
+        }else if(ln === "del"){
+          flags.tracked++;
+          await walk(child, {...inherited, deleted:true});
+        }else if(ln === "smartTag" || ln === "sdt"){
+          const content = ln === "sdt" ? (xmlKid(child, "sdtContent") || child) : child;
+          await walk(content, inherited);
+        }else if(ln === "bookmarkStart" || ln === "bookmarkEnd" || ln === "proofErr"
+                 || ln === "commentRangeStart" || ln === "commentRangeEnd"
+                 || ln === "commentReference" || ln === "pPr" || ln === "rPr"){
+          /* 略過標記類元素 */
+        }else{
+          await walk(child, inherited);
+        }
+      }
+    };
+    await walk(parent, ctx || {});
+    return runs;
+  };
+
+  const parseParagraph = async p => {
+    const pPr = xmlKid(p, "pPr");
+    const styleId = pPr ? xmlVal(xmlKid(pPr, "pStyle")) : "";
+    const styleName = styleNameOf(styleId || "");
+    let style = "Normal";
+    const hm = /heading\s*([1-6])/i.exec(styleName) || /^Heading([1-6])$/.exec(styleId || "");
+    if(hm) style = "Heading" + Math.min(3, +hm[1]);
+    else if(/^title$/i.test(styleName)) style = "Title";
+    else if(/quote/i.test(styleName)) style = "Quote";
+    const jc = pPr ? xmlVal(xmlKid(pPr, "jc")) : "";
+    const align = {center:"center", right:"right", both:"justify", distribute:"justify"}[jc] || "left";
+    const spacing = pPr && xmlKid(pPr, "spacing");
+    const twipsToPt = v => v ? parseFloat(v) / 20 : 0;
+    const ind = pPr && xmlKid(pPr, "ind");
+    let list = null;
+    const numPr = pPr && xmlKid(pPr, "numPr");
+    const styleRec = styleId ? styles.get(styleId) : null;
+    if(numPr || (styleRec && styleRec.numId != null)){
+      const numId = numPr ? xmlVal(xmlKid(numPr, "numId")) : styleRec.numId;
+      const ilvl = numPr ? (xmlVal(xmlKid(numPr, "ilvl")) || "0") : styleRec.ilvl;
+      const fmt = (numFormats.get(numId) || {})[ilvl] || "";
+      list = {kind: fmt === "bullet" ? "bullet" : "number", level: Math.min(3, +ilvl || 0)};
+    }else if(/list\s*bullet/i.test(styleName) || /^ListBullet/.test(styleId || "")){
+      list = {kind:"bullet", level:0};
+    }else if(/list\s*number/i.test(styleName) || /^ListNumber/.test(styleId || "")){
+      list = {kind:"number", level:0};
+    }else if(/list\s*paragraph/i.test(styleName)){
+      list = {kind:"bullet", level:0};
+    }
+    return {
+      type:"p", style, align, list,
+      spacingBefore: spacing ? twipsToPt(spacing.getAttribute("w:before") || xmlAttr(spacing, "before")) : 0,
+      spacingAfter: spacing ? twipsToPt(spacing.getAttribute("w:after") || xmlAttr(spacing, "after")) : 0,
+      indentLeft: ind ? twipsToPt(xmlAttr(ind, "left")) : 0,
+      indentFirst: ind ? twipsToPt(xmlAttr(ind, "firstLine")) : 0,
+      pageBreakBefore: !!(pPr && xmlKid(pPr, "pageBreakBefore")),
+      runs: await parseRuns(p, {})
+    };
+  };
+
+  const parseBlocks = async parent => {
+    const blocks = [];
+    for(const child of parent.children){
+      if(child.localName === "p"){
+        blocks.push(await parseParagraph(child));
+      }else if(child.localName === "tbl"){
+        const grid = xmlKid(child, "tblGrid");
+        const colWidths = grid ? xmlKids(grid, "gridCol")
+          .map(g => (parseFloat(xmlAttr(g, "w")) || 0) / 20) : [];
+        const rows = [];
+        for(const tr of xmlKids(child, "tr")){
+          const cells = [];
+          for(const tc of xmlKids(tr, "tc")){
+            const tcPr = xmlKid(tc, "tcPr");
+            const span = tcPr ? parseInt(xmlVal(xmlKid(tcPr, "gridSpan")) || "1", 10) : 1;
+            const vMerge = tcPr && xmlKid(tcPr, "vMerge");
+            const mergedAway = !!(vMerge && !xmlVal(vMerge));
+            cells.push({span: Math.max(1, span || 1), mergedAway,
+              blocks: await parseBlocks(tc)});
+          }
+          rows.push(cells);
+        }
+        blocks.push({type:"table", rows, colWidths});
+      }else if(child.localName === "sdt"){
+        const content = xmlKid(child, "sdtContent");
+        if(content) blocks.push(...await parseBlocks(content));
+      }
+      /* sectPr 等其他元素略過 */
+    }
+    return blocks;
+  };
+
+  const body = xmlDescendants(doc.documentElement, "body")[0] || doc.documentElement;
+  const blocks = await parseBlocks(body);
+  const sectPr = xmlKid(body, "sectPr");
+  let pageW = 595, pageH = 842, margin = 56;
+  if(sectPr){
+    const pgSz = xmlKid(sectPr, "pgSz"), pgMar = xmlKid(sectPr, "pgMar");
+    if(pgSz){
+      pageW = (parseFloat(xmlAttr(pgSz, "w")) || 11906) / 20;
+      pageH = (parseFloat(xmlAttr(pgSz, "h")) || 16838) / 20;
+      if(xmlAttr(pgSz, "orient") === "landscape" && pageW < pageH)
+        [pageW, pageH] = [pageH, pageW];
+    }
+    if(pgMar){
+      const m = parseFloat(xmlAttr(pgMar, "left"));
+      if(m > 0) margin = Math.min(120, Math.max(24, m / 20));
+    }
+  }
+  let paragraphs = 0, tables = 0, chars = 0, imageCount = 0, emptyRun = 0, maxEmptyRun = 0;
+  const countBlocks = list => list.forEach(b=>{
+    if(b.type === "p"){
+      paragraphs++;
+      const t = b.runs.map(r=>r.text || "").join("");
+      chars += t.replace(/\s/g, "").length;
+      imageCount += b.runs.filter(r=>r.image).length;
+      if(!t.trim() && !b.runs.some(r=>r.image)){ emptyRun++; maxEmptyRun = Math.max(maxEmptyRun, emptyRun); }
+      else emptyRun = 0;
+    }else if(b.type === "table"){
+      tables++;
+      b.rows.forEach(row=>row.forEach(c=>countBlocks(c.blocks)));
+    }
+  });
+  countBlocks(blocks);
+  return {blocks, images, title, author, flags, pageW, pageH, margin,
+    paragraphs, tables, chars, imageCount, maxEmptyRun};
+}
+
+async function analyzeWord(item, issues){
+  item.word = null;
+  if(item.file.size > 100*1024*1024){
+    item.broken = true;
+    issues.push({id:"word-too-large",sev:"error",
+      title:"Word 文件太大（" + fmtSize(item.file.size) + "），未做內容檢查",
+      detail:"超過 100 MB 時在瀏覽器解析很容易記憶體不足，會保留原檔打包。",fixLabel:null});
+    return;
+  }
+  try{
+    const parsed = await parseDocx(item.file, item.zipEntries);
+    item.word = parsed;
+    item.docText = blocksToPlainText(parsed.blocks);
+    const f = parsed.flags;
+    if(item.ext === "docm")
+      issues.push({id:"word-macros",sev:"warn",title:"這是含巨集的 Word 文件（.docm）",
+        detail:"轉成 PDF / DOCX / 文字時巨集不會被帶過去（也不會被執行），內容本身可以正常轉換。",
+        fixLabel:null});
+    if(!parsed.chars && !parsed.imageCount)
+      issues.push({id:"word-empty",sev:"warn",title:"文件裡沒有文字也沒有圖片",
+        detail:"轉出的檔案會是空白的，請確認是不是拿錯檔案。",fixLabel:null});
+    if(f.tracked)
+      issues.push({id:"word-tracked",sev:"warn",
+        title:"文件含有修訂追蹤（" + f.tracked + " 處新增／刪除標記）",
+        detail:"轉換時可以接受全部修訂：保留新增的文字、移除被刪除的文字，輸出乾淨的版本。",
+        fixLabel:"接受全部修訂"});
+    if(parsed.maxEmptyRun >= 4)
+      issues.push({id:"word-empty-paras",sev:"info",
+        title:"有連續 " + parsed.maxEmptyRun + " 個空白段落",
+        detail:"大量空白段落會讓轉出的 PDF 多出空白頁、版面跑掉。",
+        fixLabel:"把連續空白段落縮減為一個"});
+    if(f.missingImages)
+      issues.push({id:"word-missing-images",sev:"warn",
+        title:"有 " + f.missingImages + " 張圖片讀不到",
+        detail:"文件引用的圖片不在檔案裡（可能已損壞或連結到外部），轉換時這些位置會是空白。",
+        fixLabel:null});
+    if(f.comments)
+      issues.push({id:"word-comments",sev:"info",title:"文件含有註解",
+        detail:"轉成 PDF / 文字時註解不會出現，只保留正文內容。",fixLabel:null});
+    if(f.headersFooters)
+      issues.push({id:"word-header-footer",sev:"info",title:"文件有頁首／頁尾",
+        detail:"轉 PDF 時以正文為主，頁首頁尾（例如頁碼）不會重現。",fixLabel:null});
+    if(f.charts || f.embeddings)
+      issues.push({id:"word-embedded",sev:"warn",
+        title:"文件含有圖表或內嵌物件（" + (f.charts + f.embeddings) + " 個）",
+        detail:"這類物件無法在瀏覽器重繪，轉換時可能缺失；建議保留原檔一起打包。",
+        fixLabel:null});
+    if(f.externalLinks)
+      issues.push({id:"word-external",sev:"info",
+        title:"文件含有 " + f.externalLinks + " 個外部連結／圖片連結",
+        detail:"工具不會連網抓取外部內容；超連結文字會保留，外部圖片無法顯示。",
+        fixLabel:null});
+  }catch(e){
+    item.broken = true;
+    issues.push({id:"word-unreadable",sev:"error",
+      title:"Word 文件讀不出來，可能已損壞或有密碼保護",
+      detail:String((e && e.message) || e) + "。會保留原檔打包，不會遺失。",fixLabel:null});
+  }
+}
+
+/* ============ 文件區塊（blocks）共用模型 ============
+   Word、PDF 文字層、TXT/MD/HTML 都先轉成 blocks，再輸出成
+   DOCX / PDF / TXT / MD / HTML，彼此互通。 */
+const blockRunsText = b => (b.runs || []).map(r=>r.text || "").join("");
+function blocksToPlainText(blocks){
+  const out = [];
+  const walk = list => list.forEach(b=>{
+    if(b.type === "p"){
+      const t = blockRunsText(b);
+      out.push(b.list ? (b.list.kind === "number" ? "1. " : "• ") + t : t);
+    }else if(b.type === "table"){
+      b.rows.forEach(row=>out.push(row.filter(c=>!c.mergedAway)
+        .map(c=>c.blocks.map(x=>x.type === "p" ? blockRunsText(x) : "").join(" ")).join("\t")));
+    }else if(b.type === "image") out.push("[圖片]");
+    else if(b.type === "pageBreak") out.push("");
+  });
+  walk(blocks);
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n";
+}
+function runsToMarkdown(runs){
+  return (runs || []).map(r=>{
+    if(r.image) return "![" + (r.alt || "圖片") + "]()";
+    let t = r.text || "";
+    if(!t.trim()) return t;
+    if(r.b) t = "**" + t + "**";
+    if(r.i) t = "*" + t + "*";
+    if(r.link) t = "[" + t + "](" + r.link + ")";
+    return t;
+  }).join("");
+}
+function blocksToMarkdown(blocks){
+  const out = [];
+  let numCounter = 0;
+  blocks.forEach(b=>{
+    if(b.type === "p"){
+      const t = runsToMarkdown(b.runs).trim();
+      if(b.list){
+        if(b.list.kind === "number"){ numCounter++; out.push("  ".repeat(b.list.level || 0) + numCounter + ". " + t); }
+        else out.push("  ".repeat(b.list.level || 0) + "- " + t);
+        return;
+      }
+      numCounter = 0;
+      if(!t) return;
+      if(b.style === "Title") out.push("# " + t);
+      else if(/^Heading/.test(b.style)) out.push("#".repeat(+b.style.slice(7) + 1) + " " + t);
+      else if(b.style === "Quote") out.push("> " + t.replace(/\n/g, "\n> "));
+      else out.push(t);
+    }else if(b.type === "table"){
+      numCounter = 0;
+      const rows = b.rows.map(row=>row.filter(c=>!c.mergedAway)
+        .map(c=>c.blocks.map(x=>x.type === "p" ? blockRunsText(x) : "").join(" ")));
+      if(rows.length) out.push(mdTable(rows).trim());
+    }else if(b.type === "image"){
+      out.push("![" + (b.alt || "圖片") + "]()");
+    }else if(b.type === "pageBreak"){
+      out.push("---");
+    }
+  });
+  return out.join("\n\n") + "\n";
+}
+function runsToHTML(runs, imageSrc){
+  return (runs || []).map(r=>{
+    if(r.image){
+      const src = imageSrc ? imageSrc(r.image) : "";
+      return src ? '<img src="' + esc(src) + '" alt="' + esc(r.alt || "圖片") + '" style="max-width:100%">'
+                 : '<span>[圖片]</span>';
+    }
+    if(r.pageBreak) return "";
+    let t = esc(r.text || "").replace(/\n/g, "<br>").replace(/\t/g, "&emsp;");
+    if(!t) return "";
+    if(r.b) t = "<strong>" + t + "</strong>";
+    if(r.i) t = "<em>" + t + "</em>";
+    if(r.u) t = "<u>" + t + "</u>";
+    if(r.strike) t = "<s>" + t + "</s>";
+    if(r.link && /^https?:\/\//i.test(r.link)) t = '<a href="' + esc(r.link) + '">' + t + "</a>";
+    return t;
+  }).join("");
+}
+function blocksToHTML(blocks, imageSrc){
+  const out = [];
+  let listOpen = null;
+  const closeList = () => { if(listOpen){ out.push("</" + listOpen + ">"); listOpen = null; } };
+  blocks.forEach(b=>{
+    if(b.type === "p"){
+      if(b.list){
+        const tag = b.list.kind === "number" ? "ol" : "ul";
+        if(listOpen !== tag){ closeList(); out.push("<" + tag + ">"); listOpen = tag; }
+        out.push("<li>" + runsToHTML(b.runs, imageSrc) + "</li>");
+        return;
+      }
+      closeList();
+      const inner = runsToHTML(b.runs, imageSrc);
+      if(!inner.trim()) return;
+      const align = b.align && b.align !== "left" ? ' style="text-align:' + b.align + '"' : "";
+      if(b.style === "Title") out.push("<h1" + align + ">" + inner + "</h1>");
+      else if(/^Heading/.test(b.style)){
+        const lv = Math.min(6, +b.style.slice(7) + 1);
+        out.push("<h" + lv + align + ">" + inner + "</h" + lv + ">");
+      }
+      else if(b.style === "Quote") out.push("<blockquote>" + inner + "</blockquote>");
+      else out.push("<p" + align + ">" + inner + "</p>");
+    }else if(b.type === "table"){
+      closeList();
+      const rows = b.rows.map(row=>row.filter(c=>!c.mergedAway));
+      out.push(htmlTable(rows.map(row=>row.map(c=>
+        c.blocks.map(x=>x.type === "p" ? blockRunsText(x) : "").join(" ")))));
+    }else if(b.type === "image"){
+      closeList();
+      const src = imageSrc ? imageSrc(b.image) : "";
+      out.push(src ? '<p><img src="' + esc(src) + '" alt="' + esc(b.alt || "圖片") + '" style="max-width:100%"></p>'
+                   : "<p>[圖片]</p>");
+    }else if(b.type === "pageBreak"){
+      closeList(); out.push("<hr>");
+    }
+  });
+  closeList();
+  return out.join("\n");
+}
+/* 依修正開關過濾 Word 區塊：接受修訂、縮減連續空白段落 */
+function filteredWordBlocks(item){
+  const acceptTracked = issueFixOn(item, "word-tracked");
+  const shrinkEmpty = issueFixOn(item, "word-empty-paras");
+  const filterRuns = runs => (runs || []).filter(r=>!(acceptTracked && r.deleted))
+    .map(r=> acceptTracked ? {...r, deleted:false, inserted:false}
+           : r.deleted ? {...r, strike:true} : r);
+  const walk = list => {
+    const out = [];
+    let emptyRun = 0;
+    list.forEach(b=>{
+      if(b.type === "p"){
+        const nb = {...b, runs: filterRuns(b.runs)};
+        const isEmpty = !blockRunsText(nb).trim() && !nb.runs.some(r=>r.image || r.pageBreak);
+        if(isEmpty){
+          emptyRun++;
+          if(shrinkEmpty && emptyRun > 1) return;
+        }else emptyRun = 0;
+        out.push(nb);
+      }else if(b.type === "table"){
+        emptyRun = 0;
+        out.push({...b, rows: b.rows.map(row=>row.map(c=>({...c, blocks: walk(c.blocks)})))});
+      }else{ emptyRun = 0; out.push(b); }
+    });
+    return out;
+  };
+  return walk(item.word.blocks);
+}
+
+/* HTML / MD / TXT / 表格 → blocks */
+function htmlInlineRuns(node, inherited){
+  const runs = [];
+  const walk = (n, ctx) => {
+    n.childNodes.forEach(c=>{
+      if(c.nodeType === 3){
+        const t = c.textContent.replace(/\s+/g, " ");
+        if(t) runs.push({...ctx, text:t});
+        return;
+      }
+      if(c.nodeType !== 1) return;
+      const tag = c.tagName.toLowerCase();
+      if(tag === "br"){ runs.push({...ctx, text:"\n"}); return; }
+      if(tag === "img"){ runs.push({...ctx, text:"[圖片" + (c.getAttribute("alt") ? "：" + c.getAttribute("alt") : "") + "]"}); return; }
+      const next = {...ctx};
+      if(tag === "strong" || tag === "b") next.b = true;
+      if(tag === "em" || tag === "i") next.i = true;
+      if(tag === "u") next.u = true;
+      if(tag === "s" || tag === "del") next.strike = true;
+      if(tag === "a") next.link = c.getAttribute("href") || "";
+      if(tag === "code") next.b = true;
+      walk(c, next);
+    });
+  };
+  walk(node, inherited || {});
+  /* 修剪頭尾空白 */
+  if(runs.length && runs[0].text) runs[0] = {...runs[0], text: runs[0].text.replace(/^\s+/, "")};
+  if(runs.length && runs[runs.length-1].text)
+    runs[runs.length-1] = {...runs[runs.length-1], text: runs[runs.length-1].text.replace(/\s+$/, "")};
+  return runs.filter(r=>r.text);
+}
+function htmlToBlocks(html){
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const blocks = [];
+  const walkChildren = node => {
+    [...node.children].forEach(el=>{
+      const tag = el.tagName.toLowerCase();
+      if(/^h[1-6]$/.test(tag)){
+        const lv = +tag[1];
+        blocks.push({type:"p", style: lv === 1 ? "Title" : "Heading" + Math.min(3, lv - 1),
+          align:"left", runs: htmlInlineRuns(el)});
+      }else if(tag === "p" || tag === "blockquote"){
+        const runs = htmlInlineRuns(el);
+        if(runs.length) blocks.push({type:"p", style: tag === "blockquote" ? "Quote" : "Normal",
+          align:"left", runs});
+      }else if(tag === "ul" || tag === "ol"){
+        [...el.children].filter(c=>c.tagName.toLowerCase() === "li").forEach(li=>{
+          blocks.push({type:"p", style:"Normal", align:"left",
+            list:{kind: tag === "ol" ? "number" : "bullet", level:0},
+            runs: htmlInlineRuns(li)});
+        });
+      }else if(tag === "table"){
+        const rows = [...el.querySelectorAll("tr")].map(tr=>
+          [...tr.children].map(cell=>({span:1, blocks:[{type:"p", style:"Normal", align:"left",
+            runs: htmlInlineRuns(cell)}]})));
+        if(rows.length) blocks.push({type:"table", rows, colWidths:[]});
+      }else if(tag === "pre"){
+        el.textContent.replace(/\n$/, "").split("\n").forEach(line=>{
+          blocks.push({type:"p", style:"Normal", align:"left", runs:[{text:line || " "}]});
+        });
+      }else if(tag === "hr"){
+        blocks.push({type:"pageBreak"});
+      }else if(tag === "script" || tag === "style" || tag === "head"){
+        /* 略過 */
+      }else{
+        walkChildren(el);
+      }
+    });
+  };
+  walkChildren(doc.body || doc.documentElement);
+  if(!blocks.length){
+    const t = (doc.body ? doc.body.textContent : "").trim();
+    if(t) blocks.push({type:"p", style:"Normal", align:"left", runs:[{text:t}]});
+  }
+  return blocks;
+}
+function textItemBlocks(item){
+  const t = processedText(item), sub = item.subtype;
+  const title = baseOf(item.file.name);
+  if(sub === "html") return htmlToBlocks(fixedHTML(item, t));
+  if(sub === "md") return htmlToBlocks(wrapHTML(title, mdToHtml(t)));
+  if(sub === "csv" || sub === "tsv" || sub === "json"){
+    const rows = (sub === "csv" || sub === "tsv") ? fixedCSVRows(item)
+      : jsonToRows(jsonValue(item));
+    return [{type:"p", style:"Title", align:"left", runs:[{text:title}]},
+      {type:"table", colWidths:[], rows: rows.map((r, ri)=>r.map(c=>({span:1,
+        blocks:[{type:"p", style:"Normal", align:"left",
+          runs:[{text:String(c == null ? "" : c), b: ri === 0}]}]})))}];
+  }
+  /* txt / xml / code：空行分段 */
+  return t.replace(/\r\n/g, "\n").split(/\n\s*\n/).filter(p=>p.trim() || p.includes("\n"))
+    .map(p=>({type:"p", style:"Normal", align:"left",
+      runs:[{text:p.replace(/\n$/, "")}]}));
+}
+
+/* ============ 產生 DOCX ============ */
+async function docxImageEntry(rec, index){
+  /* Word 不吃 webp/svg，先轉 PNG */
+  let blob = rec.blob, ext = rec.ext;
+  if(!["png","jpg","gif","bmp"].includes(ext)){
+    try{
+      const bmp = await createImageBitmap(blob);
+      const c = document.createElement("canvas");
+      c.width = bmp.width; c.height = bmp.height;
+      c.getContext("2d").drawImage(bmp, 0, 0);
+      blob = await canvasBlob(c, "image/png");
+      ext = "png";
+      bmp.close && bmp.close();
+    }catch(e){ return null; }
+  }
+  return {name:"word/media/image" + index + "." + ext, blob, ext};
+}
+async function makeDocx(blocks, opts){
+  opts = opts || {};
+  const pageW = opts.pageW || 595, pageH = opts.pageH || 842;
+  const margin = opts.margin != null ? opts.margin : 56;
+  const contentW = pageW - margin * 2;
+  const media = [], rels = [], imageRels = new Map();
+  let relSeq = 10, mediaSeq = 0;
+  const registerImage = async rec => {
+    if(!rec) return null;
+    const key = rec.path || rec;
+    if(imageRels.has(key)) return imageRels.get(key);
+    const entry = await docxImageEntry(rec, ++mediaSeq);
+    if(!entry){ imageRels.set(key, null); return null; }
+    media.push(entry);
+    const rid = "rId" + (relSeq++);
+    rels.push({id:rid, type:"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+      target:"media/" + entry.name.split("/").pop()});
+    const info = {rid, ext:entry.ext};
+    imageRels.set(key, info);
+    return info;
+  };
+  const linkRels = new Map();
+  const registerLink = href => {
+    if(!href || !/^https?:\/\//i.test(href)) return null;
+    if(linkRels.has(href)) return linkRels.get(href);
+    const rid = "rId" + (relSeq++);
+    rels.push({id:rid, type:"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+      target:href, external:true});
+    linkRels.set(href, rid);
+    return rid;
+  };
+  let hasList = false;
+  const collect = async list => {
+    for(const b of list){
+      if(b.type === "p"){
+        if(b.list) hasList = true;
+        for(const r of b.runs || []){
+          if(r.image) await registerImage(r.image);
+          if(r.link) registerLink(r.link);
+        }
+      }else if(b.type === "table"){
+        for(const row of b.rows) for(const c of row) await collect(c.blocks);
+      }else if(b.type === "image"){
+        await registerImage(b.image);
+      }
+    }
+  };
+  await collect(blocks);
+
+  const runXML = r => {
+    if(r.pageBreak) return '<w:r><w:br w:type="page"/></w:r>';
+    if(r.image){
+      const info = imageRels.get(r.image.path || r.image);
+      if(!info) return '<w:r><w:t>[圖片]</w:t></w:r>';
+      let wPt = r.widthPt || 0, hPt = r.heightPt || 0;
+      if(!wPt || !hPt){ wPt = Math.min(contentW, 420); hPt = wPt * 0.75; }
+      const scale = Math.min(1, contentW / wPt, Math.max(72, pageH - margin * 2 - 28) / hPt);
+      const cx = Math.round(wPt * scale * 12700), cy = Math.round(hPt * scale * 12700);
+      return '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">' +
+        '<wp:extent cx="' + cx + '" cy="' + cy + '"/>' +
+        '<wp:docPr id="' + (100 + mediaSeq) + '" name="Picture"/>' +
+        '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' +
+        '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+        '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+        '<pic:nvPicPr><pic:cNvPr id="0" name="image.' + info.ext + '"/><pic:cNvPicPr/></pic:nvPicPr>' +
+        '<pic:blipFill><a:blip r:embed="' + info.rid + '"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>' +
+        '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm>' +
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>' +
+        '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+    }
+    const props = [];
+    if(r.b) props.push("<w:b/>");
+    if(r.i) props.push("<w:i/>");
+    if(r.u) props.push('<w:u w:val="single"/>');
+    if(r.strike) props.push("<w:strike/>");
+    if(r.size) props.push('<w:sz w:val="' + Math.round(r.size * 2) + '"/>');
+    if(r.color && /^#[0-9A-Fa-f]{6}$/.test(r.color))
+      props.push('<w:color w:val="' + r.color.slice(1).toUpperCase() + '"/>');
+    const rPr = props.length ? "<w:rPr>" + props.join("") + "</w:rPr>" : "";
+    const parts = String(r.text || "").split("\n");
+    const inner = parts.map((p, i)=>
+      (i ? "<w:br/>" : "") +
+      p.split("\t").map((seg, j)=>(j ? "<w:tab/>" : "") +
+        (seg ? '<w:t xml:space="preserve">' + esc(seg) + "</w:t>" : "")).join("")
+    ).join("");
+    const run = "<w:r>" + rPr + inner + "</w:r>";
+    const rid = r.link ? linkRels.get(r.link) : null;
+    return rid ? '<w:hyperlink r:id="' + rid + '">' + run + "</w:hyperlink>" : run;
+  };
+  const paraXML = b => {
+    const pPr = [];
+    if(b.style && b.style !== "Normal")
+      pPr.push('<w:pStyle w:val="' + b.style + '"/>');
+    if(b.list)
+      pPr.push("<w:numPr><w:ilvl w:val=\"" + (b.list.level || 0) + '"/>' +
+        '<w:numId w:val="' + (b.list.kind === "number" ? 2 : 1) + '"/></w:numPr>');
+    if(b.align && b.align !== "left")
+      pPr.push('<w:jc w:val="' + (b.align === "justify" ? "both" : b.align) + '"/>');
+    if(b.pageBreakBefore) pPr.push("<w:pageBreakBefore/>");
+    const before = Math.round((b.spacingBefore || 0) * 20);
+    const after = b.spacingAfter != null
+      ? Math.round(b.spacingAfter * 20) : (b.style === "Normal" ? 120 : 80);
+    pPr.push('<w:spacing w:before="' + before + '" w:after="' + after + '" w:line="360" w:lineRule="auto"/>');
+    if(b.indentLeft || b.indentFirst)
+      pPr.push('<w:ind w:left="' + Math.round((b.indentLeft || 0) * 20) +
+        '" w:firstLine="' + Math.round((b.indentFirst || 0) * 20) + '"/>');
+    return "<w:p>" + (pPr.length ? "<w:pPr>" + pPr.join("") + "</w:pPr>" : "") +
+      (b.runs || []).map(runXML).join("") + "</w:p>";
+  };
+  const blockXML = b => {
+    if(b.type === "p") return paraXML(b);
+    if(b.type === "pageBreak") return '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+    if(b.type === "image")
+      return paraXML({type:"p", style:"Normal", align:"center",
+        pageBreakBefore: !!b.pageBreakBefore, spacingAfter:0,
+        runs:[{image:b.image, widthPt:b.widthPt, heightPt:b.heightPt, alt:b.alt}]});
+    if(b.type === "table"){
+      const cols = Math.max(1, ...b.rows.map(r=>r.reduce((n,c)=>n + (c.span || 1), 0)));
+      const grid = Array.from({length:cols}, ()=>
+        '<w:gridCol w:w="' + Math.round(contentW * 20 / cols) + '"/>').join("");
+      const borders = ["top","left","bottom","right","insideH","insideV"]
+        .map(s=>'<w:' + s + ' w:val="single" w:sz="4" w:space="0" w:color="B0B0B0"/>').join("");
+      const rows = b.rows.map((row, ri)=>"<w:tr>" + row.filter(c=>!c.mergedAway).map(c=>
+        "<w:tc><w:tcPr>" +
+        (c.span > 1 ? '<w:gridSpan w:val="' + c.span + '"/>' : "") +
+        (ri === 0 && opts.tableHeaderShade !== false ? '<w:shd w:fill="EAF2F8"/>' : "") +
+        "</w:tcPr>" +
+        (c.blocks.length ? c.blocks.map(blockXML).join("") : "<w:p/>") +
+        "</w:tc>").join("") + "</w:tr>").join("");
+      return '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblBorders>' +
+        borders + "</w:tblBorders></w:tblPr><w:tblGrid>" + grid + "</w:tblGrid>" +
+        rows + "</w:tbl><w:p/>";
+    }
+    return "";
+  };
+  const bodyXML = blocks.map(blockXML).join("") +
+    '<w:sectPr><w:pgSz w:w="' + Math.round(pageW * 20) + '" w:h="' + Math.round(pageH * 20) +
+    (pageW > pageH ? '" w:orient="landscape' : "") + '"/>' +
+    '<w:pgMar w:top="' + Math.round(margin * 20) + '" w:right="' + Math.round(margin * 20) +
+    '" w:bottom="' + Math.round(margin * 20) + '" w:left="' + Math.round(margin * 20) +
+    '" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr>';
+  const documentXML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
+    'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">' +
+    "<w:body>" + bodyXML + "</w:body></w:document>";
+  const stylesXML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    '<w:docDefaults><w:rPrDefault><w:rPr>' +
+    '<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Microsoft JhengHei"/>' +
+    '<w:sz w:val="24"/><w:szCs w:val="24"/><w:lang w:val="zh-TW" w:eastAsia="zh-TW"/>' +
+    "</w:rPr></w:rPrDefault></w:docDefaults>" +
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>' +
+    '<w:pPr><w:spacing w:after="120" w:line="360" w:lineRule="auto"/></w:pPr></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/>' +
+    '<w:pPr><w:spacing w:after="240"/></w:pPr><w:rPr><w:b/><w:sz w:val="52"/></w:rPr></w:style>' +
+    [1,2,3].map(n=>'<w:style w:type="paragraph" w:styleId="Heading' + n + '">' +
+      '<w:name w:val="heading ' + n + '"/><w:basedOn w:val="Normal"/>' +
+      '<w:pPr><w:keepNext/><w:spacing w:before="' + (n === 1 ? 360 : 280) + '" w:after="120"/>' +
+      '<w:outlineLvl w:val="' + (n - 1) + '"/></w:pPr>' +
+      '<w:rPr><w:b/><w:sz w:val="' + [40,32,28][n-1] + '"/></w:rPr></w:style>').join("") +
+    '<w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/>' +
+    '<w:pPr><w:ind w:left="480"/></w:pPr><w:rPr><w:i/></w:rPr></w:style>' +
+    "</w:styles>";
+  const numberingXML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    '<w:abstractNum w:abstractNumId="0">' +
+    [0,1,2,3].map(l=>'<w:lvl w:ilvl="' + l + '"><w:start w:val="1"/><w:numFmt w:val="bullet"/>' +
+      '<w:lvlText w:val="•"/><w:pPr><w:ind w:left="' + (720 + l * 360) + '" w:hanging="360"/></w:pPr></w:lvl>').join("") +
+    "</w:abstractNum>" +
+    '<w:abstractNum w:abstractNumId="1">' +
+    [0,1,2,3].map(l=>'<w:lvl w:ilvl="' + l + '"><w:start w:val="1"/><w:numFmt w:val="decimal"/>' +
+      '<w:lvlText w:val="%' + (l + 1) + '."/><w:pPr><w:ind w:left="' + (720 + l * 360) + '" w:hanging="360"/></w:pPr></w:lvl>').join("") +
+    "</w:abstractNum>" +
+    '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>' +
+    '<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>';
+  const exts = [...new Set(media.map(m=>m.ext))];
+  const contentTypes = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Default Extension="xml" ContentType="application/xml"/>' +
+    exts.map(e=>'<Default Extension="' + e + '" ContentType="image/' +
+      (e === "jpg" ? "jpeg" : e) + '"/>').join("") +
+    '<Override PartName="/word/document.xml" ContentType="' + DOCX_MIME + '.main+xml"/>' +
+    '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
+    (hasList ? '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>' : "") +
+    '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>' +
+    "</Types>";
+  const rootRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>' +
+    "</Relationships>";
+  const docRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+    (hasList ? '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>' : "") +
+    rels.map(r=>'<Relationship Id="' + r.id + '" Type="' + r.type + '" Target="' +
+      esc(r.target) + '"' + (r.external ? ' TargetMode="External"' : "") + "/>").join("") +
+    "</Relationships>";
+  const now = new Date().toISOString();
+  const coreXML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" ' +
+    'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" ' +
+    'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
+    "<dc:title>" + esc(opts.title || "") + "</dc:title>" +
+    '<dcterms:created xsi:type="dcterms:W3CDTF">' + now + "</dcterms:created>" +
+    '<dcterms:modified xsi:type="dcterms:W3CDTF">' + now + "</dcterms:modified></cp:coreProperties>";
+  const text = s => new Blob([s], {type:"application/xml"});
+  const entries = [
+    {name:"[Content_Types].xml", blob:text(contentTypes)},
+    {name:"_rels/.rels", blob:text(rootRels)},
+    {name:"word/document.xml", blob:text(documentXML)},
+    {name:"word/styles.xml", blob:text(stylesXML)},
+    {name:"word/_rels/document.xml.rels", blob:text(docRels)},
+    {name:"docProps/core.xml", blob:text(coreXML)}
+  ];
+  if(hasList) entries.push({name:"word/numbering.xml", blob:text(numberingXML)});
+  media.forEach(m=>entries.push({name:m.name, blob:m.blob}));
+  const zip = await makeZip(entries);
+  return new Blob([zip], {type:DOCX_MIME});
+}
+
+/* ============ 多頁圖片 PDF（Word / 文字排版輸出） ============ */
+async function jpegPagesToPDF(pages){
+  /* pages: [{jpeg:Uint8Array, width, height, pageW, pageH, dx, dy, dw, dh}] */
+  const enc = new TextEncoder();
+  const parts = [], offsets = [0];
+  let len = 0;
+  const push = data => { const b = typeof data === "string" ? enc.encode(data) : data;
+    parts.push(b); len += b.length; };
+  const obj = (n, body) => { offsets[n] = len; push(n + " 0 obj\n");
+    if(typeof body === "function") body(); else push(body); push("\nendobj\n"); };
+  const pageObjNums = pages.map((p, i)=>3 + i * 3);
+  push("%PDF-1.4\n");
+  obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  obj(2, "<< /Type /Pages /Kids [" + pageObjNums.map(n=>n + " 0 R").join(" ") +
+    "] /Count " + pages.length + " >>");
+  pages.forEach((p, i)=>{
+    const pageNum = 3 + i * 3, imgNum = pageNum + 1, contentNum = pageNum + 2;
+    obj(pageNum, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + p.pageW + " " + p.pageH +
+      "] /Resources << /XObject << /Im0 " + imgNum + " 0 R >> >> /Contents " +
+      contentNum + " 0 R >>");
+    obj(imgNum, ()=>{
+      push("<< /Type /XObject /Subtype /Image /Width " + p.width + " /Height " + p.height +
+        " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length " +
+        p.jpeg.length + " >>\nstream\n");
+      push(p.jpeg); push("\nendstream");
+    });
+    const content = "q " + p.dw.toFixed(2) + " 0 0 " + p.dh.toFixed(2) + " " +
+      p.dx.toFixed(2) + " " + p.dy.toFixed(2) + " cm /Im0 Do Q";
+    obj(contentNum, "<< /Length " + content.length + " >>\nstream\n" + content + "\nendstream");
+  });
+  const total = 2 + pages.length * 3;
+  const xrefAt = len;
+  push("xref\n0 " + (total + 1) + "\n0000000000 65535 f \n");
+  for(let i = 1; i <= total; i++)
+    push(String(offsets[i]).padStart(10, "0") + " 00000 n \n");
+  push("trailer\n<< /Size " + (total + 1) + " /Root 1 0 R >>\nstartxref\n" +
+    xrefAt + "\n%%EOF");
+  return new Blob(parts, {type:"application/pdf"});
+}
+
+const DOC_FONT = '"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif';
+const STYLE_SIZE = {Title:26, Heading1:20, Heading2:16, Heading3:14, Quote:12, Normal:12};
+function runFont(run, block){
+  const size = run.size || STYLE_SIZE[block.style] || 12;
+  const bold = run.b || block.style === "Title" || /^Heading/.test(block.style || "");
+  const italic = run.i || block.style === "Quote";
+  return {size, css:(italic ? "italic " : "") + (bold ? "700 " : "400 ") +
+    size + "px " + DOC_FONT};
+}
+/* 把段落 runs 切成可換行的 token（英文以字為單位、中文逐字） */
+function paragraphTokens(ctx, block){
+  const tokens = [];
+  (block.runs || []).forEach(run=>{
+    if(run.image){ tokens.push({run, image:run.image, width:0}); return; }
+    if(run.pageBreak){ tokens.push({run, pageBreak:true, width:0}); return; }
+    const font = runFont(run, block);
+    ctx.font = font.css;
+    const text = String(run.text || "");
+    const pieces = text.match(/\n|\t|\s+|[A-Za-z0-9][A-Za-z0-9'’._%+-]*|./gsu) || [];
+    pieces.forEach(p=>{
+      if(p === "\n"){ tokens.push({run, font, newline:true, width:0}); return; }
+      const shown = p === "\t" ? "    " : p;
+      tokens.push({run, font, text:shown, width: ctx.measureText(shown).width,
+        isSpace: /^\s+$/.test(p)});
+    });
+  });
+  return tokens;
+}
+function wrapTokens(tokens, maxW, firstLineW){
+  const lines = [];
+  let line = [], lineW = 0, limit = firstLineW || maxW;
+  const flush = () => {
+    while(line.length && line[line.length-1].isSpace) line.pop();
+    lines.push(line); line = []; lineW = 0; limit = maxW;
+  };
+  tokens.forEach(tok=>{
+    if(tok.newline){ flush(); return; }
+    if(tok.pageBreak){ tok._inLine = true; line.push(tok); return; }
+    if(tok.image){
+      if(line.length && lineW + tok.width > limit) flush();
+      line.push(tok); lineW += tok.width; return;
+    }
+    if(tok.isSpace && !line.length) return;
+    if(lineW + tok.width > limit && line.length){
+      /* 避頭尾：標點不放行首，盡量跟前一行 */
+      if(/^[，。、；：？！）】」』,.!?;:%]/.test(tok.text) && lineW + tok.width <= limit * 1.04){
+        line.push(tok); lineW += tok.width; return;
+      }
+      flush();
+      if(tok.isSpace) return;
+    }
+    line.push(tok); lineW += tok.width;
+  });
+  if(line.length || !lines.length) flush();
+  return lines;
+}
+
+async function blocksToPDF(item, blocks, opts){
+  opts = opts || {};
+  const pageW = opts.pageW || 595, pageH = opts.pageH || 842;
+  const margin = opts.margin != null ? opts.margin : 56;
+  const scale = 2;
+  const contentW = pageW - margin * 2;
+  const contentH = pageH - margin * 2;
+  const measure = document.createElement("canvas").getContext("2d");
+
+  /* 預載圖片 */
+  const bitmaps = new Map();
+  const loadImage = async rec => {
+    const key = rec.path || rec;
+    if(bitmaps.has(key)) return bitmaps.get(key);
+    let bmp = null;
+    try{ bmp = await createImageBitmap(rec.blob); }
+    catch(e){
+      try{
+        const url = URL.createObjectURL(rec.blob);
+        const img = new Image();
+        await new Promise((res, rej)=>{ img.onload = res; img.onerror = rej; img.src = url; });
+        bmp = img;
+        bmp._url = url;
+      }catch(e2){ bmp = null; }
+    }
+    bitmaps.set(key, bmp);
+    return bmp;
+  };
+  const collectImages = async list => {
+    for(const b of list){
+      if(b.type === "p") for(const r of b.runs || []) if(r.image) await loadImage(r.image);
+      else if(b.type === "table")
+        for(const row of b.rows) for(const c of row) await collectImages(c.blocks);
+      else if(b.type === "image") await loadImage(b.image);
+    }
+  };
+  await collectImages(blocks);
+  const imageSize = (run, maxW) => {
+    const bmp = bitmaps.get(run.image.path || run.image);
+    const natW = bmp ? (bmp.width || bmp.naturalWidth || 0) : 0;
+    const natH = bmp ? (bmp.height || bmp.naturalHeight || 0) : 0;
+    let w = run.widthPt || (natW ? Math.min(maxW, natW / 2) : Math.min(maxW, 320));
+    let h = run.heightPt || (natW && natH ? w * natH / natW : w * 0.75);
+    if(w > maxW){ h *= maxW / w; w = maxW; }
+    if(h > contentH){ w *= contentH / h; h = contentH; }
+    return {w, h, bmp};
+  };
+
+  const pages = [];
+  let canvas, ctx, y;
+  const newPage = () => {
+    canvas = document.createElement("canvas");
+    canvas.width = Math.round(pageW * scale);
+    canvas.height = Math.round(pageH * scale);
+    ctx = canvas.getContext("2d");
+    ctx.scale(scale, scale);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, pageW, pageH);
+    ctx.fillStyle = "#16212c";
+    ctx.textBaseline = "alphabetic";
+    pages.push(canvas);
+    y = margin;
+    if(item) item.progressText = "正在排版 PDF 第 " + pages.length + " 頁…";
+  };
+  newPage();
+  const remaining = () => pageH - margin - y;
+
+  const drawParagraph = (block, opts2) => {
+    opts2 = opts2 || {};
+    const maxW = opts2.maxW || contentW;
+    const x0 = opts2.x != null ? opts2.x : margin;
+    const inTable = !!opts2.inTable;
+    if(block.pageBreakBefore && !inTable && y > margin + 1) newPage();
+    const tokens = paragraphTokens(measure, block);
+    tokens.forEach(tok=>{
+      if(tok.image){
+        const s = imageSize(tok.run, maxW);
+        tok.width = s.w; tok.height = s.h; tok.bmp = s.bmp;
+      }
+    });
+    const listIndent = block.list ? 22 + (block.list.level || 0) * 18 : 0;
+    const indent = (block.indentLeft || 0) + listIndent +
+      (block.style === "Quote" ? 18 : 0);
+    const firstIndent = Math.max(0, block.indentFirst || 0);
+    const lines = wrapTokens(tokens, maxW - indent, maxW - indent - firstIndent);
+    const baseSize = STYLE_SIZE[block.style] || 12;
+    const lineHeightOf = line => Math.max(baseSize * 1.55,
+      ...line.map(t=> t.image ? t.height + 6 : (t.font ? t.font.size * 1.55 : 0)), 1);
+    const spacingBefore = inTable ? 0 : (block.spacingBefore || 0);
+    const spacingAfter = inTable ? 2 : (block.spacingAfter || (block.style === "Normal" ? 6 : 4));
+    if(!inTable && spacingBefore && remaining() > spacingBefore + baseSize) y += spacingBefore;
+    /* 標題盡量不要落在頁尾 */
+    if(!inTable && /^Heading|^Title/.test(block.style || "") &&
+       remaining() < lineHeightOf(lines[0] || []) * 2.2 && y > margin + 1) newPage();
+    let listDrawn = false;
+    lines.forEach((line, li)=>{
+      const lh = lineHeightOf(line);
+      if(!inTable && lh > remaining() && y > margin + 1) newPage();
+      const lineW = line.reduce((n,t)=>n + t.width, 0);
+      let x = x0 + indent + (li === 0 ? firstIndent : 0);
+      if(block.align === "center") x = x0 + indent + Math.max(0, (maxW - indent - lineW) / 2);
+      else if(block.align === "right") x = x0 + maxW - lineW;
+      if(block.list && !listDrawn){
+        ctx.font = "400 " + baseSize + "px " + DOC_FONT;
+        ctx.fillStyle = "#16212c";
+        const marker = block.list.kind === "number"
+          ? (block._num || 1) + "." : "•";
+        ctx.fillText(marker, x0 + (block.indentLeft || 0) + (block.list.level || 0) * 18,
+          y + baseSize * 1.15);
+        listDrawn = true;
+      }
+      const baseline = y + Math.max(baseSize * 1.15,
+        ...line.map(t=> t.image ? t.height : (t.font ? t.font.size * 1.15 : 0)));
+      line.forEach(tok=>{
+        if(tok.pageBreak){ if(!inTable) newPage(); return; }
+        if(tok.image){
+          if(tok.bmp) ctx.drawImage(tok.bmp, x, y + 3, tok.width, tok.height);
+          else{
+            ctx.strokeStyle = "#b9c6d2"; ctx.strokeRect(x, y + 3, tok.width, tok.height);
+            ctx.fillStyle = "#5a6b7a"; ctx.font = "400 11px " + DOC_FONT;
+            ctx.fillText("[圖片]", x + 8, y + 20);
+          }
+          x += tok.width;
+          return;
+        }
+        ctx.font = tok.font.css;
+        ctx.fillStyle = tok.run.color || "#16212c";
+        ctx.fillText(tok.text, x, baseline);
+        if(tok.run.u || tok.run.strike){
+          ctx.strokeStyle = tok.run.color || "#16212c";
+          ctx.lineWidth = 0.8;
+          const ly = tok.run.u ? baseline + 2.5 : baseline - tok.font.size * 0.32;
+          ctx.beginPath(); ctx.moveTo(x, ly); ctx.lineTo(x + tok.width, ly); ctx.stroke();
+        }
+        x += tok.width;
+      });
+      y += lh;
+    });
+    if(!inTable) y += spacingAfter;
+    else y += spacingAfter;
+  };
+
+  const measureCellHeight = (cell, cellW) => {
+    /* 用暫時 y 量測：重用 drawParagraph 的換行邏輯估算 */
+    let h = 0;
+    cell.blocks.forEach(b=>{
+      if(b.type === "p"){
+        const tokens = paragraphTokens(measure, b);
+        tokens.forEach(tok=>{ if(tok.image){
+          const s = imageSize(tok.run, cellW - 12); tok.width = s.w; tok.height = s.h; } });
+        const lines = wrapTokens(tokens, cellW - 12);
+        const baseSize = STYLE_SIZE[b.style] || 12;
+        lines.forEach(line=>{
+          h += Math.max(baseSize * 1.55,
+            ...line.map(t=> t.image ? t.height + 6 : (t.font ? t.font.size * 1.55 : 0)));
+        });
+        h += 2;
+      }else if(b.type === "table"){
+        h += 24;
+      }
+    });
+    return Math.max(22, h + 8);
+  };
+
+  const drawTable = block => {
+    const cols = Math.max(1, ...block.rows.map(r=>r.reduce((n,c)=>n + (c.span || 1), 0)));
+    let widths;
+    if(block.colWidths && block.colWidths.length === cols &&
+       block.colWidths.every(w=>w > 0)){
+      const total = block.colWidths.reduce((a,b)=>a+b, 0);
+      widths = block.colWidths.map(w=>contentW * w / total);
+    }else widths = Array.from({length:cols}, ()=>contentW / cols);
+    block.rows.forEach((row, ri)=>{
+      const cells = row.filter(c=>!c.mergedAway);
+      let colIdx = 0;
+      const cellWidths = cells.map(c=>{
+        let w = 0;
+        for(let s = 0; s < (c.span || 1); s++) w += widths[colIdx + s] || contentW / cols;
+        colIdx += c.span || 1;
+        return w;
+      });
+      const rowH = Math.max(...cells.map((c,i)=>measureCellHeight(c, cellWidths[i])), 22);
+      if(rowH > remaining() && y > margin + 1 && rowH <= contentH) newPage();
+      const rowY = y;
+      let x = margin;
+      cells.forEach((cell, ci)=>{
+        const cw = cellWidths[ci];
+        if(ri === 0){
+          ctx.fillStyle = "#eaf2f8";
+          ctx.fillRect(x, rowY, cw, rowH);
+        }
+        ctx.strokeStyle = "#b9c6d2"; ctx.lineWidth = 0.7;
+        ctx.strokeRect(x, rowY, cw, rowH);
+        const savedY = y;
+        y = rowY + 5;
+        cell.blocks.forEach(b=>{
+          if(b.type === "p") drawParagraph(b, {x: x + 6, maxW: cw - 12, inTable:true});
+          else if(b.type === "image")
+            drawParagraph({type:"p", style:"Normal", align:"left",
+              runs:[{image:b.image, widthPt:b.widthPt, heightPt:b.heightPt}]},
+              {x: x + 6, maxW: cw - 12, inTable:true});
+        });
+        y = savedY;
+        x += cw;
+      });
+      y = rowY + rowH;
+    });
+    y += 8;
+  };
+
+  /* 編號清單計數 */
+  let numCounter = 0;
+  for(const block of blocks){
+    if(block.type === "p" && block.list && block.list.kind === "number"){
+      numCounter++;
+      block._num = numCounter;
+    }else if(!(block.type === "p" && block.list)){
+      numCounter = 0;
+    }
+    if(block.type === "p") drawParagraph(block);
+    else if(block.type === "table") drawTable(block);
+    else if(block.type === "image")
+      drawParagraph({type:"p", style:"Normal", align:"center",
+        runs:[{image:block.image, widthPt:block.widthPt, heightPt:block.heightPt, alt:block.alt}]});
+    else if(block.type === "pageBreak"){ if(y > margin + 1) newPage(); }
+    if(item && pages.length % 5 === 0) await yieldUI();
+  }
+  /* 移除最後一頁若完全空白且不只一頁（粗略：y 回到 margin） */
+  if(pages.length > 1 && y <= margin + 1) pages.pop();
+
+  const quality = item ? item.quality : 0.92;
+  const pageData = [];
+  for(const c of pages){
+    const jpeg = new Uint8Array(await (await canvasBlob(c, "image/jpeg", quality)).arrayBuffer());
+    pageData.push({jpeg, width:c.width, height:c.height,
+      pageW, pageH, dx:0, dy:0, dw:pageW, dh:pageH});
+    c.width = 0; c.height = 0;
+  }
+  bitmaps.forEach(b=>{ if(b && b.close) b.close(); if(b && b._url) URL.revokeObjectURL(b._url); });
+  const blob = await jpegPagesToPDF(pageData);
+  return {blob, pages: pageData.length};
+}
+
+/* ============ PDF → Word / 文字 ============ */
+function pdfPageBlocks(tc, pageW){
+  const items = (tc.items || []).filter(it=>it.str && it.str.trim());
+  if(!items.length) return [];
+  const sized = items.map(it=>{
+    const tr = it.transform || [1,0,0,1,0,0];
+    const size = Math.hypot(tr[2], tr[3]) || Math.hypot(tr[0], tr[1]) || 12;
+    return {text:it.str, x:tr[4], y:tr[5], w:it.width || 0, size,
+      font:it.fontName || "", eol:!!it.hasEOL};
+  });
+  const sizes = sized.map(s=>s.size).sort((a,b)=>a-b);
+  const median = sizes[Math.floor(sizes.length / 2)] || 12;
+  sized.sort((a,b)=> (b.y - a.y) || (a.x - b.x));
+  /* 依 y 分行 */
+  const lines = [];
+  sized.forEach(it=>{
+    const line = lines[lines.length - 1];
+    if(line && Math.abs(line.y - it.y) <= Math.max(2, it.size * 0.45)){
+      line.items.push(it);
+      line.size = Math.max(line.size, it.size);
+    }else lines.push({y:it.y, size:it.size, items:[it]});
+  });
+  lines.forEach(line=>{
+    line.items.sort((a,b)=>a.x - b.x);
+    line.x = Math.min(...line.items.map(i=>i.x));
+    let text = "";
+    line.items.forEach((it, i)=>{
+      if(i){
+        const prev = line.items[i-1];
+        const gap = it.x - (prev.x + prev.w);
+        const needSpace = gap > it.size * 0.28 &&
+          !/\s$/.test(text) && !/^\s/.test(it.text) &&
+          !/[，。、；：？！）】」』,.!?;:%]$/.test(text) &&
+          !/^[，。、；：？！）】」』,.!?;:%]/.test(it.text);
+        if(needSpace) text += " ";
+      }
+      text += it.text;
+    });
+    line.text = text.replace(/[\uE000-\uF8FF]/g, "•").replace(/\s+/g, " ").trim();
+    line.bold = line.items.some(i=>/bold|black|heavy/i.test(i.font));
+    /* 同一行裡有大間隔分隔的多段文字，很可能是表格的一列 */
+    const cells = [];
+    let cellText = "";
+    line.items.forEach((it, i)=>{
+      if(i){
+        const prev = line.items[i-1];
+        const gap = it.x - (prev.x + prev.w);
+        if(gap > it.size * 2.4 && cellText.trim()){
+          cells.push(cellText.replace(/[\uE000-\uF8FF]/g, "").replace(/\s+/g, " ").trim());
+          cellText = "";
+        }else if(gap > it.size * 0.28 && cellText && !/\s$/.test(cellText)) cellText += " ";
+      }
+      cellText += it.text;
+    });
+    if(cellText.trim()) cells.push(cellText.replace(/[\uE000-\uF8FF]/g, "").replace(/\s+/g, " ").trim());
+    if(cells.length >= 2 && cells.every(c=>c)) line.cells = cells;
+  });
+  /* 行 → 段落：間距大、字級變化、縮排變化就分段 */
+  const blocks = [];
+  let para = null, tableRows = null;
+  const flush = () => { if(para && para.text){ blocks.push(para); } para = null; };
+  const flushTable = () => {
+    if(tableRows && tableRows.length)
+      blocks.push({type:"table", colWidths:[], rows: tableRows.map(cells=>
+        cells.map((c, ci)=>({span:1, blocks:[{type:"p", style:"Normal", align:"left",
+          runs:[{text:c, b: tableRows.length > 1 && ci >= 0 && tableRows.indexOf(cells) === 0}]}]})))});
+    tableRows = null;
+  };
+  lines.filter(l=>l.text).forEach((line, idx, arr)=>{
+    if(line.cells){
+      flush();
+      if(!tableRows) tableRows = [];
+      tableRows.push(line.cells);
+      return;
+    }
+    flushTable();
+    const bulletM = /^[•·\u2022\u25AA\u25CF-]\s*(.+)$/.exec(line.text);
+    const numberM = /^(\d{1,3})[.、)]\s*(.+)$/.exec(line.text);
+    if(bulletM || numberM){
+      flush();
+      blocks.push({type:"p", style:"Normal", align:"left",
+        list:{kind: bulletM ? "bullet" : "number", level:0},
+        runs:[{text:(bulletM || numberM)[bulletM ? 1 : 2]}]});
+      return;
+    }
+    const isHeading = line.size >= median * 1.15 && line.text.length <= 80;
+    const style = isHeading
+      ? (line.size >= median * 1.6 ? "Title" : line.size >= median * 1.32 ? "Heading1" : "Heading2")
+      : "Normal";
+    if(isHeading){
+      flush();
+      blocks.push({type:"p", style, align:"left",
+        runs:[{text:line.text, b:true, size:Math.round(line.size)}]});
+      return;
+    }
+    const prev = arr[idx - 1];
+    const gap = prev ? prev.y - line.y : 0;
+    const newPara = !para || gap > line.size * 1.9 ||
+      (line.x - para.x > line.size * 1.6 && gap > line.size * 1.35) ||
+      /[。！？.!?：:]$/.test(para.text) && gap > line.size * 1.55;
+    if(newPara){
+      flush();
+      para = {type:"p", style:"Normal", align:"left", x:line.x, y:line.y,
+        text:line.text, size:line.size, bold:line.bold};
+    }else{
+      const joiner = /[A-Za-z0-9]$/.test(para.text) && /^[A-Za-z0-9]/.test(line.text) ? " " : "";
+      para.text += joiner + line.text;
+    }
+  });
+  flush();
+  flushTable();
+  return blocks.map(b=> (b.runs || b.type === "table") ? b : {
+    type:"p", style:b.style, align:b.align,
+    runs:[{text:b.text, b:!!b.bold && b.text.length <= 60,
+      size: Math.abs(b.size - median) > 1.5 ? Math.round(b.size) : 0}]
+  });
+}
+async function extractPdfBlocks(item){
+  const doc = await loadPDF(item);
+  try{
+    const total = doc.numPages;
+    const onlyFirst = item.pdfPages === "first" || issueFixOn(item, "pdf-many-pages");
+    const pageNums = onlyFirst ? [1] : Array.from({length:total}, (_,i)=>i+1);
+    const blocks = [];
+    let chars = 0;
+    for(let idx = 0; idx < pageNums.length; idx++){
+      const n = pageNums[idx];
+      item.progressText = "正在讀取 PDF 第 " + n + " / " + total + " 頁文字…";
+      refreshStatus(item);
+      const page = await doc.getPage(n);
+      try{
+        const vp = page.getViewport({scale:1});
+        const tc = await page.getTextContent();
+        const pageBlocks = pdfPageBlocks(tc, vp.width);
+        chars += pageBlocks.reduce((sum,b)=>sum + blockRunsText(b).length, 0);
+        if(idx > 0 && pageBlocks.length) blocks.push({type:"pageBreak"});
+        blocks.push(...pageBlocks);
+      }finally{ page.cleanup && page.cleanup(); }
+      await yieldUI();
+    }
+    return {blocks, chars, pages: pageNums.length, totalPages: total};
+  }finally{
+    try{ await doc.destroy(); }catch(e){}
+  }
+}
+async function renderPdfPageCanvas(page, desiredLong){
+  const vp1 = page.getViewport({scale:1});
+  const long1 = Math.max(vp1.width, vp1.height);
+  const scale = Math.min(desiredLong, 6000) / long1;
+  const vp = page.getViewport({scale});
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(vp.width));
+  canvas.height = Math.max(1, Math.round(vp.height));
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({canvasContext:ctx, viewport:vp}).promise;
+  return {canvas, pageW:vp1.width, pageH:vp1.height};
+}
+async function pdfToDocxImages(item){
+  const doc = await loadPDF(item);
+  try{
+    const total = doc.numPages;
+    const onlyFirst = item.pdfPages === "first" || issueFixOn(item, "pdf-many-pages");
+    const pageNums = onlyFirst ? [1] : Array.from({length:total}, (_,i)=>i+1);
+    item.pageStatus = pageNums.map(n=>({page:n, state:"wait", msg:""}));
+    let fixCap = 0;
+    if(issueFixOn(item, "pdf-large")) fixCap = 1920;
+    if(issueFixOn(item, "pdf-highres")) fixCap = fixCap ? Math.min(fixCap, 2560) : 2560;
+    const blocks = [];
+    let firstPageW = 595, firstPageH = 842;
+    for(let idx = 0; idx < pageNums.length; idx++){
+      const n = pageNums[idx];
+      item.pageStatus[idx].state = "working";
+      item.progressText = "正在把 PDF 第 " + n + " / " + total + " 頁做成 Word 照片頁…";
+      refreshStatus(item);
+      const page = await doc.getPage(n);
+      try{
+        const vp1 = page.getViewport({scale:1});
+        if(idx === 0){ firstPageW = vp1.width; firstPageH = vp1.height; }
+        let desiredLong = item.maxDim === 9999 ? Math.max(vp1.width, vp1.height) * 2
+          : item.maxDim > 0 ? item.maxDim : 1920;
+        if(fixCap) desiredLong = Math.min(desiredLong, fixCap);
+        const {canvas} = await renderPdfPageCanvas(page, desiredLong);
+        const blob = await canvasBlob(canvas, "image/jpeg", item.quality);
+        const rec = {blob, ext:"jpg", path:"pdf-page-" + n};
+        const margin = 36;
+        const wPt = firstPageW - margin * 2;
+        blocks.push({type:"image", image:rec, widthPt:wPt,
+          heightPt:wPt * canvas.height / canvas.width, alt:"第 " + n + " 頁",
+          pageBreakBefore: idx > 0});
+        item.pageStatus[idx].state = "done";
+        item.pageStatus[idx].msg = canvas.width + "×" + canvas.height;
+        canvas.width = 0; canvas.height = 0;
+      }catch(e){
+        item.pageStatus[idx].state = "fail";
+        item.pageStatus[idx].msg = String((e && e.message) || e).slice(0, 60);
+        throw e;
+      }finally{ page.cleanup && page.cleanup(); }
+      refreshStatus(item);
+      await yieldUI();
+    }
+    const blob = await makeDocx(blocks, {
+      title: baseOf(item.file.name), pageW:firstPageW, pageH:firstPageH,
+      margin:36, tableHeaderShade:false});
+    return {blob, note:"PDF 共 " + total + " 頁，已把 " + pageNums.length +
+      " 頁逐頁做成照片放進 Word，版面與原 PDF 一致（照片不可直接編輯文字）"};
+  }finally{
+    try{ await doc.destroy(); }catch(e){}
+  }
+}
+async function pdfToDocx(item){
+  if(item.pdf && item.pdf.totalTextChars === 0){
+    const r = await pdfToDocxImages(item);
+    r.note = "這份 PDF 沒有文字層（整頁是照片），已自動改用整頁照片放進 Word，版面不變；" +
+      "若要抓出照片另外使用，請選「JPG 照片（每頁一張）」";
+    return r;
+  }
+  const {blocks, chars, pages, totalPages} = await extractPdfBlocks(item);
+  if(!chars){
+    const r = await pdfToDocxImages(item);
+    r.note = "這份 PDF 讀不到可編輯文字，已自動改用整頁照片放進 Word，版面不變";
+    return r;
+  }
+  const blob = await makeDocx(blocks, {title: baseOf(item.file.name)});
+  return {blob, note:"已把 PDF " + pages + " 頁的文字重組成可編輯 Word（約 " + chars +
+    " 字）；表格與複雜版面可能與原 PDF 略有差異" +
+    (pages < totalPages ? "，只轉了第一頁" : "")};
+}
+async function pdfToTextLike(item){
+  const {blocks, chars, pages} = await extractPdfBlocks(item);
+  if(!chars)
+    throw new Error("這份 PDF 沒有文字層（整頁是照片），抓不出文字；請改選 JPG 照片或 Word 整頁照片");
+  const title = baseOf(item.file.name);
+  if(item.target === "txt")
+    return {blob:new Blob([blocksToPlainText(blocks)], {type:"text/plain;charset=utf-8"}),
+      note:"已擷取 PDF " + pages + " 頁文字（約 " + chars + " 字）"};
+  if(item.target === "md")
+    return {blob:new Blob([blocksToMarkdown(blocks)], {type:"text/markdown;charset=utf-8"}),
+      note:"已擷取 PDF " + pages + " 頁文字（約 " + chars + " 字）"};
+  return {blob:new Blob([wrapHTML(title, blocksToHTML(blocks))],
+      {type:"text/html;charset=utf-8"}),
+    note:"已擷取 PDF " + pages + " 頁文字（約 " + chars + " 字）"};
+}
+
+/* Word / 文字 / 圖片 → DOCX 或 PDF */
+async function wordConvert(item){
+  const blocks = filteredWordBlocks(item);
+  const title = (item.word && item.word.title) || baseOf(item.file.name);
+  if(item.target === "pdf"){
+    const r = await blocksToPDF(item, blocks, {
+      pageW:item.word.pageW, pageH:item.word.pageH, margin:item.word.margin});
+    return {blob:r.blob, note:"已把 Word 排版成 " + r.pages +
+      " 頁 PDF（版面固定，文字以圖片呈現、不可選取）"};
+  }
+  if(item.target === "docx"){
+    const blob = await makeDocx(blocks, {title,
+      pageW:item.word.pageW, pageH:item.word.pageH, margin:item.word.margin});
+    return {blob, note:"已依你的修正選擇重新產生 Word 文件（.docx）"};
+  }
+  if(item.target === "txt")
+    return {blob:new Blob([blocksToPlainText(blocks)], {type:"text/plain;charset=utf-8"}),
+      note:"已擷取 Word 文字（約 " + item.word.chars + " 字）"};
+  if(item.target === "md")
+    return {blob:new Blob([blocksToMarkdown(blocks)], {type:"text/markdown;charset=utf-8"}),
+      note:"已把 Word 轉成 Markdown（標題、清單、表格會保留）"};
+  if(item.target === "html")
+    return {blob:new Blob([wrapHTML(title, blocksToHTML(blocks))],
+      {type:"text/html;charset=utf-8"}), note:"已把 Word 轉成 HTML 網頁"};
+  return {blob:item.file, name:outputName(item)};
+}
+async function textToDocOrPdf(item){
+  const blocks = textItemBlocks(item);
+  const title = baseOf(item.file.name);
+  if(item.target === "docx"){
+    const blob = await makeDocx(blocks, {title});
+    return {blob, note:"已產生可編輯的 Word 文件（.docx）"};
+  }
+  const r = await blocksToPDF(item, blocks, {});
+  return {blob:r.blob, note:"已排版成 " + r.pages + " 頁 PDF（版面固定，文字以圖片呈現、不可選取）"};
+}
+async function imageToDocx(item){
+  const canvas = await rasterize(item, "#ffffff");
+  const blob = await canvasBlob(canvas, "image/png");
+  const rec = {blob, ext:"png", path:"image-input"};
+  const wPt = Math.min(595 - 112, canvas.width / 2);
+  const blocks = [{type:"image", image:rec, widthPt:wPt,
+    heightPt:wPt * canvas.height / canvas.width, alt:baseOf(item.file.name)}];
+  const docx = await makeDocx(blocks, {title:baseOf(item.file.name)});
+  return {blob:docx, note:"已把圖片放進 Word 文件（.docx）"};
 }
 
 /* ============ 單檔轉換 ============ */
@@ -2367,8 +3985,16 @@ async function convertItem(item){
     }
     return {blob:item.file, name};
   }
+  if(item.kind === "word" && item.word){
+    const r = await wordConvert(item);
+    return {blob:r.blob, name, note:r.note};
+  }
   if(item.kind === "image"){
     if(item.target === "pdf") return {blob: await imageToPDF(item), name};
+    if(item.target === "docx"){
+      const r = await imageToDocx(item);
+      return {blob:r.blob, name, note:r.note};
+    }
     const bg = item.target === "jpg"
       ? (item.image && item.image.hasAlpha && !issueFixOn(item,"alpha-jpg") ? "#000000" : "#ffffff")
       : null;
@@ -2376,8 +4002,21 @@ async function convertItem(item){
     const type = {png:"image/png",jpg:"image/jpeg",webp:"image/webp"}[item.target];
     return {blob: await canvasBlob(canvas,type,item.quality), name};
   }
-  if(item.kind === "pdf" && item.target !== "keep")
+  if(item.kind === "pdf" && item.target !== "keep"){
+    if(item.target === "docx"){
+      const r = await pdfToDocx(item);
+      return {blob:r.blob, name, note:r.note};
+    }
+    if(item.target === "docx-img"){
+      const r = await pdfToDocxImages(item);
+      return {blob:r.blob, name, note:r.note};
+    }
+    if(["txt","md","html"].includes(item.target)){
+      const r = await pdfToTextLike(item);
+      return {blob:r.blob, name, note:r.note};
+    }
     return pdfToImages(item);
+  }
   if(item.kind === "audio" && item.target === "wav")
     return {blob: await audioToWAV(item), name};
   if(item.kind === "video" && item.target.startsWith("frames-"))
@@ -2386,6 +4025,10 @@ async function convertItem(item){
     return videoToWAV(item);
   if(item.kind === "video" && item.target === "webm")
     return videoToWebM(item);
+  if(item.kind === "text" && (item.target === "docx" || item.target === "pdf")){
+    const r = await textToDocOrPdf(item);
+    return {blob:r.blob, name, note:r.note};
+  }
   if(item.kind === "text")
     return {blob: convertText(item), name};
   return {blob:item.file, name};
@@ -2442,8 +4085,12 @@ function fixApplicability(item, issue){
     case "clipping": case "quiet":
       return t === "wav" ? null : "只有轉成 WAV 時才會調整音量";
     case "pdf-large": case "pdf-highres": case "pdf-page-sizes":
+      return ["jpg","png","webp","docx-img"].includes(t) ? null
+        : "只有把 PDF 轉成照片或 Word 整頁照片時才會套用";
     case "pdf-many-pages": case "pdf-metadata":
-      return t !== "keep" ? null : "只有把 PDF 轉成圖片時才會套用；保留原檔時 PDF 本身不變";
+      return t !== "keep" ? null : "只有轉換 PDF 時才會套用；保留原檔時 PDF 本身不變";
+    case "word-tracked": case "word-empty-paras":
+      return t !== "keep" ? null : "保留原檔時 Word 文件本身不變；選一個格式轉換才會套用";
     case "video-low-res":
       return (t.startsWith("frames-") || t === "webm") ? null : "只有擷取影格或轉 WebM 時才會放大";
     case "video-low-bitrate":
@@ -2520,7 +4167,9 @@ function fixEffect(item, issue){
     case "pdf-highres": return "轉圖時最長邊已縮到 2560px";
     case "pdf-page-sizes": return "轉圖時統一最長邊上限 2560px（不裁切、不變形）";
     case "pdf-many-pages": return "只轉第一頁，其餘頁面不輸出";
-    case "pdf-metadata": return "圖片檔名已用原 PDF 檔名，忽略內部錯誤標題";
+    case "pdf-metadata": return "輸出檔名已用原 PDF 檔名，忽略內部錯誤標題";
+    case "word-tracked": return "已接受全部修訂：保留新增文字、移除被刪除文字";
+    case "word-empty-paras": return "連續空白段落已縮減為一個";
     case "video-low-res": return "已放大到 1280px 寬（插值，不會變清晰）";
     case "video-low-bitrate": return "轉 WebM 時已用較高位元率，避免二次壓縮更糊";
     case "video-mono": return "已由單聲道複製成雙聲道";
@@ -2639,6 +4288,27 @@ async function previewContentHTML(item){
       const svgText = await o.blob.text();
       html += '<details class="pv-source"><summary>看修正後的 SVG 原始碼</summary><pre>' +
         esc(capPreviewText(svgText)) + "</pre></details>";
+    }
+    return html + "</section>";
+  }
+  if(ext === "docx"){
+    try{
+      const parsed = await parseDocx(o.blob);
+      const urlByPath = new Map();
+      parsed.images.forEach((rec, path)=>{
+        const u = URL.createObjectURL(rec.blob);
+        previewTempUrls.push(u);
+        urlByPath.set(path, u);
+      });
+      previewSrcdoc = wrapHTML(baseOf(o.name),
+        blocksToHTML(parsed.blocks, rec=>urlByPath.get(rec.path) || ""));
+      html += '<iframe class="pv-frame" id="pvRendered" sandbox="" title="修正後 Word 文件預覽"></iframe>' +
+        '<p class="pv-note">上方是轉出的 Word 文件內容預覽（' + parsed.paragraphs + ' 段・約 ' +
+        parsed.chars + ' 字' + (parsed.imageCount ? '・' + parsed.imageCount + ' 張圖片' : "") +
+        '）。下載後可用 Word 開啟編輯。</p>';
+    }catch(e){
+      html += '<div class="pv-banner info">Word 文件已產生，但預覽解析失敗（' +
+        esc(e.message || e) + '）；請用下方按鈕下載後用 Word 開啟確認。</div>';
     }
     return html + "</section>";
   }
@@ -2871,6 +4541,9 @@ function buildReport(results){
       Math.round(item.video.bitrate/1000) + " kbps｜音軌：" +
       (item.video.audio ? item.video.audio.channels + " 聲道" :
        item.video.hasAudio === false ? "無" : "未知") + "｜字幕軌 " + item.video.textTracks + " 條");
+    if(item.word) lines.push("  Word：" + item.word.paragraphs + " 段｜約 " + item.word.chars +
+      " 字｜表格 " + item.word.tables + " 個｜圖片 " + item.word.imageCount + " 張" +
+      (item.word.title ? "｜標題：" + item.word.title : ""));
     if(item.pdf) lines.push("  PDF：" + item.pdf.pages + " 頁｜文字層：" +
       (item.pdf.totalTextChars ? "有（約 " + item.pdf.totalTextChars + " 字）" : "無") +
       (item.pdf.title ? "｜內部標題：" + item.pdf.title : ""));
