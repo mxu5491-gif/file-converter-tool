@@ -187,6 +187,41 @@
       .zip-name{display:flex;align-items:center;gap:6px;font-size:13.5px;color:var(--muted)}
       .zip-name input{width:150px;min-height:40px}
       footer{margin-top:26px;color:var(--muted);font-size:13px;text-align:center}
+      /* 使用說明 */
+      .guide{
+        background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);
+        padding:20px;margin-bottom:18px;box-shadow:var(--shadow);
+      }
+      .guide h2{margin:0 0 6px;font-size:21px;font-weight:900}
+      .guide-intro{margin:0;color:var(--muted);max-width:62em;font-size:14.5px}
+      .guide-intro b{color:var(--ink)}
+      .guide h3{margin:0 0 8px;font-size:15.5px;font-weight:800}
+      .guide-steps{
+        list-style:none;counter-reset:step;margin:16px 0 0;padding:0;
+        display:grid;grid-template-columns:repeat(auto-fit,minmax(142px,1fr));gap:10px;
+      }
+      .guide-steps li{
+        counter-increment:step;background:var(--panel2);border:1px solid var(--border);
+        border-radius:12px;padding:10px 12px;font-size:13.5px;color:var(--muted);
+      }
+      .guide-steps li::before{
+        content:counter(step);display:flex;align-items:center;justify-content:center;
+        width:24px;height:24px;border-radius:50%;background:var(--accent);color:var(--accent-ink);
+        font-weight:900;font-size:13px;margin-bottom:6px;font-family:"IBM Plex Mono",monospace;
+      }
+      .guide-steps b{display:block;color:var(--ink);font-size:14px;margin-bottom:2px}
+      .guide-cards{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
+      @media (max-width:720px){.guide-cards{grid-template-columns:1fr}.guide{padding:16px}}
+      .guide-card{border:1px solid var(--border);border-radius:12px;padding:14px 16px;font-size:14px}
+      .guide-card.highlight{background:var(--accent-soft);border-color:var(--accent)}
+      .guide-card p{margin:0;color:var(--muted)}
+      .guide-card p b,.guide-card li b{color:var(--ink)}
+      .guide-card ul{margin:0;padding-left:18px;color:var(--muted)}
+      .guide-card li{margin:5px 0}
+      .guide-card .mono{font-family:"IBM Plex Mono",monospace;color:var(--ink)}
+      .cat-dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px;vertical-align:baseline}
+      .cat-dot.fixed{background:var(--ok)} .cat-dot.off{background:var(--warn)}
+      .cat-dot.na{background:var(--muted)} .cat-dot.cannot{background:var(--err)}
       .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
       /* 修正後預覽模式 */
       dialog#previewDialog{
@@ -285,6 +320,58 @@
           <span><b>6</b>打包 ZIP 下載</span>
         </div>
       </header>
+
+      <section class="guide" id="guide" aria-labelledby="guideTitle">
+        <h2 id="guideTitle">使用說明</h2>
+        <p class="guide-intro">這個工具是把檔案丟進來，<b>檢查內容與格式問題、選擇要不要修正、先預覽修正後的檔案、選好轉換格式，再打包成 ZIP 帶走</b>。全部在你的瀏覽器本機處理，<b>檔案不上傳、不儲存</b>，關閉頁面後就消失；完全免費，沒有付費牆。</p>
+
+        <ol class="guide-steps">
+          <li><b>丟入檔案</b>把檔案拖到下方區塊，或點一下選檔案（可多選），也可以直接貼上（Ctrl / ⌘ + V）。</li>
+          <li><b>看檢查結果</b>每個檔案會列出內容摘要，以及檢查到的警告與錯誤。</li>
+          <li><b>開關修正項目</b>要幫你修正的問題，把右邊開關打開（預設已打開）；不想改的就關掉。</li>
+          <li><b>選轉換格式</b>在每個檔案卡片選擇要轉成的格式，也可以一次全部改成同一種。</li>
+          <li><b>預覽修正後</b>按「預覽修正後」，先檢視修正後的檔案與修正清單，確認沒問題再打包；不滿意可以改開關或格式再預覽一次。</li>
+          <li><b>打包下載 ZIP</b>按下方「轉換並打包 ZIP」，所有檔案會一起打包下載。</li>
+          <li><b>解壓使用</b>解壓縮 ZIP，裡面就是轉換好的檔案（可選擇附上檢查報告）。</li>
+        </ol>
+
+        <div class="guide-cards">
+          <div class="guide-card highlight">
+            <h3>重點用途：把被 PDF 包住的照片抓成 JPG</h3>
+            <p>有些公司直接把照片包在 PDF 裡丟過來，後面的人不好使用與修改。把這種<b>照片 PDF</b> 丟進來，工具預設就選好<b>「JPG 照片（每頁一張，抓出照片另外使用）」</b>；按「預覽修正後」逐張確認，再打包下載，解壓後得到 <span class="mono">檔名_p01.jpg</span>、<span class="mono">檔名_p02.jpg</span> 等 JPG 照片，就能在別的地方直接使用與修改。</p>
+          </div>
+
+          <div class="guide-card">
+            <h3>Word 與 PDF 轉換選擇</h3>
+            <ul>
+              <li><b>Word（DOCX）</b>可轉 PDF、TXT、MD、HTML，或修正後重新輸出 DOCX。</li>
+              <li><b>PDF</b> 可轉 JPG / PNG / WebP 照片（每頁一張）、Word 可編輯文字、Word 整頁照片、TXT / MD / HTML。</li>
+              <li><b>圖片與文字檔</b>（PNG、JPG、TXT、MD、HTML、JSON、CSV 等）也可以轉成 Word 或 PDF；影片可擷取影格與音訊，音訊可轉 WAV。</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <h3>預覽模式怎麼看</h3>
+            <p>「預覽修正後」會依目前的修正開關與目標格式，真的產生輸出檔給你看（文字對照、圖片對照、PDF 逐頁、影音播放），修正清單分成四類：</p>
+            <ul>
+              <li><span class="cat-dot fixed"></span><b>已修正</b>：實際改了什麼，逐項列出。</li>
+              <li><span class="cat-dot off"></span><b>你選擇不修正</b>：開關關掉、保留原樣的問題。</li>
+              <li><span class="cat-dot na"></span><b>目前設定下不會套用</b>：換個目標格式才會用到的修正。</li>
+              <li><span class="cat-dot cannot"></span><b>無法自動修正</b>：需要你自己處理的問題。</li>
+            </ul>
+          </div>
+
+          <div class="guide-card">
+            <h3>限制與注意事項</h3>
+            <ul>
+              <li>Word 轉 PDF 是<b>圖片式 PDF</b>，版面固定，但裡面的文字不能選取或複製。</li>
+              <li>PDF 轉可編輯 Word 時，版面可能與原檔略有差異；照片 PDF 沒有文字層，會改用整頁照片，或請選 JPG 照片抓出照片。</li>
+              <li>舊版 Word <b>.doc</b> 需先在 Word 另存成 <b>.docx</b> 才能轉換。</li>
+              <li>不支援轉換的檔案（例如 Excel、PowerPoint、壓縮檔）會<b>保留原檔</b>一起打包，並在檢查時告訴你。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
 
       <div class="layout">
         <div class="side">
